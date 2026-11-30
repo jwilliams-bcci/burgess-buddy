@@ -709,6 +709,43 @@ def fetch_expected_order_from_db(
 
 # Default seed mappings from BORE.ai.SupplyProTaskMappings (used as fallback when DB is unreachable)
 DEFAULT_SUPPLYPRO_TASK_MAPPINGS: list[dict[str, Any]] = [
+    # Global equivalences
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Code Pre-Insulation",
+        "supplyProTaskName": "Duct Test Initial",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Thermal Enclosure Rough",
+        "supplyProTaskName": "Pre-Drywall",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # Davidson Homes mappings
+    {
+        "builderName": "Davidson Homes",
+        "internalInspectionType": "Final - Davidson Homes-1",
+        "supplyProTaskName": "Q.I. Inspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final - Davidson Homes-1",
+        "supplyProTaskName": "Q.I. Inspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": "Davidson Homes",
+        "internalInspectionType": "Final",
+        "supplyProTaskName": "Q.I. Inspect",
+        "isReinspect": False,
+        "isActive": True,
+    },
     {
         "builderName": "Davidson Homes",
         "internalInspectionType": "Final",
@@ -718,16 +755,80 @@ DEFAULT_SUPPLYPRO_TASK_MAPPINGS: list[dict[str, Any]] = [
     },
     {
         "builderName": "Davidson Homes",
+        "internalInspectionType": "Final",
+        "supplyProTaskName": "2M inspection",
+        "isReinspect": True,
+        "isActive": True,
+    },
+    {
+        "builderName": "Davidson Homes",
         "internalInspectionType": "Final - Davidson Homes-2",
         "supplyProTaskName": "Q.I. Reinspect",
-        "isReinspect": True,
+        "isReinspect": None,
         "isActive": True,
     },
     {
         "builderName": None,
         "internalInspectionType": "Final - Davidson Homes-2",
         "supplyProTaskName": "Q.I. Reinspect",
-        "isReinspect": True,
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": "Davidson Homes",
+        "internalInspectionType": "Final - Davidson Homes-2",
+        "supplyProTaskName": "2M inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final - Davidson Homes-2",
+        "supplyProTaskName": "2M inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": "Davidson Homes",
+        "internalInspectionType": "Final-Davidson Homes",
+        "supplyProTaskName": "Q.I. Reinspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final-Davidson Homes",
+        "supplyProTaskName": "Q.I. Reinspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": "Davidson Homes",
+        "internalInspectionType": "Final-Davidson Homes",
+        "supplyProTaskName": "2M inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final-Davidson Homes",
+        "supplyProTaskName": "2M inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # HERS Mappings (e.g., LGI)
+    {
+        "builderName": None,
+        "internalInspectionType": "HERS Thermal Rough",
+        "supplyProTaskName": "Insulation Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "HERS Final",
+        "supplyProTaskName": "Inspection Air Seal",
+        "isReinspect": None,
         "isActive": True,
     },
 ]
@@ -943,21 +1044,25 @@ def match_sql_task_mapping(
             if not map_int or not map_sp:
                 continue
 
-            sp_matched = sp_clean == map_sp or sp_base == map_sp
-            if not sp_matched:
-                continue
-
-            # Direct match on InternalInspectionType
-            if int_clean == map_int or int_base == map_int:
+            # Support direct or bidirectional equivalence match (Internal <-> SupplyPro)
+            forward_match = (sp_clean == map_sp or sp_base == map_sp) and (
+                int_clean == map_int or int_base == map_int
+            )
+            reverse_match = (sp_clean == map_int or sp_base == map_int) and (
+                int_clean == map_sp or int_base == map_sp
+            )
+            if forward_match or reverse_match:
                 return rule
 
-            # Composite Rule 1.3 format: e.g., "Final - Davidson Homes-2" when internal_type="Final",
-            # builder="Davidson Homes", and is_reinspect=True
-            if builder_name and is_reinspect:
-                composite_candidate = f"{int_base} - {builder_name.strip().lower()}-2"
+            # Composite Rule 1.3 format: e.g., "Final - Davidson Homes-2" or "Final - Davidson Homes-1"
+            if (sp_clean == map_sp or sp_base == map_sp) and builder_name:
+                b_lower = builder_name.strip().lower()
+                suffix_num = "2" if is_reinspect else "1"
+                composite_candidate = f"{int_base} - {b_lower}-{suffix_num}"
                 if map_int == composite_candidate or (
-                    map_int.startswith(f"{int_base} - ")
-                    and builder_name.strip().lower() in map_int
+                    map_int.startswith(f"{int_base}")
+                    and b_lower in map_int
+                    and (not is_reinspect or not map_int.endswith("-1"))
                 ):
                     return rule
 
@@ -1741,8 +1846,17 @@ STRICT 4-FACTOR MATCHING RULES:
 2. Address (`addressMatch`):
    - Allow standard street/directional abbreviation differences (e.g., "St" vs. "Street", "Ct" vs. "Court", "Way" vs. "Wy", "Ln" vs. "Lane") and the presence or absence of City, State, Zip Code, or Lot/Block prefixes, provided the core street number and street name match.
 3. Inspection Type (`inspectionTypeMatch`):
-   - Perform semantic matching using residential construction terminology.
-   - IMPORTANT: "Frame", "Frame Inspection", "FRAME INSPECTION [00081-12488-1050][PO]", "Pre-Drywall", and "Pre-Drywall Frame" are semantically equivalent stages of construction and MUST be evaluated as `inspectionTypeMatch = true`.
+   - Perform semantic matching using residential construction terminology and the explicit approved equivalences below.
+   - IMPORTANT APPROVED EQUIVALENCES (treat as `inspectionTypeMatch = true` when builder, address, and fee match):
+     * "Frame", "Frame Inspection", "FRAME INSPECTION [00081-12488-1050][PO]", "Pre-Drywall", and "Pre-Drywall Frame"
+     * "Energy Code Pre-Insulation" = "Duct Test Initial"
+     * "Thermal Enclosure Rough" = "Pre-Drywall"
+     * Davidson Homes (`Davidson`):
+       - "Final - Davidson Homes-1" = "Q.I. Inspect"
+       - "Final - Davidson Homes-2" or "Final-Davidson Homes" = "Q.I. Reinspect" OR "2M inspection"
+     * HERS Mappings (e.g., `LGI`):
+       - "HERS Thermal Rough" = "Insulation Inspection"
+       - "HERS Final" = "Inspection Air Seal"
 4. Fee (`feeMatch`):
    - Require an exact cent-for-cent numerical match ($0.00 variance; compare rounded to 2 decimal places).
    - If no expected fee is available in the database record (`fee` is null/None), verify that the scraped amount is a valid positive fee (> 0).
@@ -2587,7 +2701,11 @@ def run_supplypro_sync(
                 item_user_note = expected_record.get("userNote") or active_user_note
                 item_extract_type = expected_record.get("extractType") or parsed_params.extract_type
 
-                po_items = normalize_and_split_po(raw_po, total_fee_float)
+                po_items = normalize_and_split_po(
+                    raw_po,
+                    total_fee_float,
+                    builder_name=builder_name,
+                )
                 if not po_items:
                     continue
 

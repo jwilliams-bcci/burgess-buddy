@@ -109,10 +109,44 @@ def _extract_fallback_po(primary_po: str) -> Optional[str]:
     return None
 
 
-def normalize_and_split_po(raw_po: str, total_fee: float = 0.0) -> list[NormalizedPOLookup]:
+def _strip_backslash_after_underscore(segment: str, builder_name: Optional[str] = None) -> str:
+    r"""
+    Toll Brothers Underscore & Backslash Rule:
+    When a PO contains an underscore `_` (or builder is Toll / TOLLBROS) and a backslash `\`,
+    remove the backslash `\` and all characters/numbers following it (e.g., `12345_1\2` -> `12345_1`).
     """
+    text = (segment or "").strip()
+    if "\\" not in text:
+        return text
+    is_toll = "toll" in (builder_name or "").lower()
+    if "_" in text or is_toll:
+        return text.split("\\", 1)[0].strip()
+    return text
+
+
+def _is_mckinley_builder(builder_name: Optional[str]) -> bool:
+    """Returns True if the customer/builder name contains 'McKinley' (case-insensitive)."""
+    return "mckinley" in (builder_name or "").lower()
+
+
+def normalize_and_split_po(
+    raw_po: str,
+    total_fee: float = 0.0,
+    builder_name: Optional[str] = None,
+) -> list[NormalizedPOLookup]:
+    r"""
     Normalizes and optionally splits a raw PO string and total fee according to
-    Rules 2.1, 2.2, 2.3, and 3.1 in strict sequential order (Step A -> Step B -> Step C -> Step D).
+    Accounting PO normalization rules:
+      - McKinley Homes Slash Preservation: If `builder_name` contains `McKinley` (case-insensitive),
+        preserve forward slashes `/` in the PO number rather than splitting or stripping them.
+      - Toll Brothers Underscore & Backslash Rule: When a PO contains an underscore `_`
+        (especially for `Toll` / `TOLLBROS`), remove any backslash `\` and all characters/numbers
+        following the backslash (e.g., `12345_1\2` -> `12345_1`).
+      - Step A (Rule 3.1): Dual-PO Splitting on `/` (unless McKinley).
+      - Step B (Rule 2.1): Strip parenthetical counters `(...)` and trailing numbers.
+      - Step C (Rule 2.2): Strip trailing slash short extensions on non-split POs (unless McKinley).
+      - Step D (Rule 2.3): Retain `primary_po` and populate `fallback_po` with `EO`, `OS`, or `ON`
+        suffix stripped.
     """
     if raw_po is None:
         return []
@@ -121,13 +155,14 @@ def normalize_and_split_po(raw_po: str, total_fee: float = 0.0) -> list[Normaliz
         return []
 
     fee_val = round(float(total_fee if total_fee is not None else 0.0), 2)
+    preserve_slashes = _is_mckinley_builder(builder_name)
 
-    # Step A — Rule 3.1 (Dual-PO Splitting)
+    # Step A — Rule 3.1 (Dual-PO Splitting, skipped when McKinley slash preservation applies)
     is_split = False
     segments: list[str] = [original_raw]
     expected_fee_per_item = fee_val
 
-    if "/" in original_raw:
+    if "/" in original_raw and not preserve_slashes:
         candidate_segments = [seg.strip() for seg in original_raw.split("/") if seg.strip()]
         if len(candidate_segments) >= 2 and all(_is_full_po_segment(seg) for seg in candidate_segments):
             is_split = True
@@ -136,15 +171,24 @@ def normalize_and_split_po(raw_po: str, total_fee: float = 0.0) -> list[Normaliz
 
     results: list[NormalizedPOLookup] = []
     for seg in segments:
-        # Step B — Rule 2.1 (Strip Parentheses & Iteration Numbers)
-        # Note: For single POs where parentheses precede a trailing slash (e.g. "59982179-000 (1)/0140"),
-        # stripping parentheses removes "(1)/0140" directly; if slash precedes parens or no parens exist,
-        # Step C handles any remaining trailing slash extension.
-        step_b = _strip_parentheses(seg)
+        # Toll Brothers Underscore & Backslash Rule (e.g., `12345_1\2` -> `12345_1`)
+        cleaned_seg = _strip_backslash_after_underscore(seg, builder_name=builder_name)
 
-        # Step C — Rule 2.2 (Strip Trailing Slash Extensions on non-split POs)
-        if not is_split and "/" in step_b:
+        # Step B — Rule 2.1 (Strip Parentheses & Iteration Numbers)
+        if preserve_slashes and "/" in cleaned_seg:
+            # Remove parenthetical counters within each slash part while preserving '/'
+            slash_parts = [_strip_parentheses(part) for part in cleaned_seg.split("/")]
+            step_b = "/".join(part for part in slash_parts if part)
+        else:
+            step_b = _strip_parentheses(cleaned_seg)
+
+        # Re-check Toll Brothers backslash rule in case backslash preceded parentheses
+        step_b = _strip_backslash_after_underscore(step_b, builder_name=builder_name)
+
+        # Step C — Rule 2.2 (Strip Trailing Slash Extensions on non-split POs, unless McKinley)
+        if not is_split and not preserve_slashes and "/" in step_b:
             step_c = _strip_parentheses(step_b.split("/", 1)[0].strip())
+            step_c = _strip_backslash_after_underscore(step_c, builder_name=builder_name)
         else:
             step_c = step_b
 
