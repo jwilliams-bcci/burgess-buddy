@@ -21,8 +21,12 @@ from sqlalchemy import URL, create_engine, text
 
 
 def get_engine():
-    # 1. Check appsettings.json in current directory or workspace if present
-    for candidate in [Path.cwd() / "appsettings.json", WORKSPACE_DIR / "appsettings.json"]:
+    # 1. Check appsettings.json in current directory, workspace, or BurgessPortalBackend if present
+    for candidate in [
+        Path.cwd() / "appsettings.json",
+        WORKSPACE_DIR / "appsettings.json",
+        Path("/Users/jerrywilliams/projects/BurgessPortalBackend/BurgessApi/appsettings.json"),
+    ]:
         if candidate.exists():
             try:
                 cfg = json.loads(candidate.read_text())
