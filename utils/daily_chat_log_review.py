@@ -76,7 +76,10 @@ def get_engine():
 def main():
     engine = get_engine()
     with engine.connect() as conn:
-        # 1. Fetch chat logs from last 24 hours
+        # Ensure pymssql/FreeTDS does not truncate NVARCHAR(MAX) at 4096 bytes (2048 chars)
+        conn.execute(text("SET TEXTSIZE 2147483647;"))
+
+        # 1. Fetch chat logs from last 24 hours (CreatedAt is stored in UTC via SYSUTCDATETIME())
         tbl_user_accessible = True
         try:
             logs = conn.execute(text("""
@@ -84,7 +87,6 @@ def main():
                 FROM [ai].[AgentChatLogs] l
                 LEFT JOIN [dbo].[tblUser] u ON l.UserId = u.UserID
                 WHERE l.CreatedAt >= DATEADD(hour, -24, SYSUTCDATETIME())
-                   OR l.CreatedAt >= DATEADD(hour, -24, GETDATE())
                 ORDER BY l.UserId ASC, l.CreatedAt ASC
             """)).mappings().all()
         except Exception:
@@ -93,7 +95,6 @@ def main():
                 SELECT l.*, CAST(NULL AS nvarchar(255)) AS UserName
                 FROM [ai].[AgentChatLogs] l
                 WHERE l.CreatedAt >= DATEADD(hour, -24, SYSUTCDATETIME())
-                   OR l.CreatedAt >= DATEADD(hour, -24, GETDATE())
                 ORDER BY l.UserId ASC, l.CreatedAt ASC
             """)).mappings().all()
 
