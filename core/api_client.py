@@ -474,7 +474,7 @@ class BurgessApiClient:
     def get_pending_supplypro_orders(
         self,
         extract_type: Optional[str] = "Revenue",
-        limit: int = 50,
+        limit: Optional[int] = None,
         posted_date: Optional[str] = None,
         invoice_number: Optional[str] = None,
         po_number: Optional[str] = None,
@@ -483,13 +483,16 @@ class BurgessApiClient:
         Fetches pending SupplyPro accounting extract records awaiting portal reconciliation.
         Endpoint: GET /api/accounting/supplypro/pending
 
-        Note: For single-invoice/PO lookups where `invoice_number` or `po_number` is passed
-        without `extract_type` (`extract_type=None`), `extractType` is omitted from query
-        parameters so `dbo.bspGetAccountingExtract` finds the record regardless of fee sign.
+        Note:
+          - When `limit` is `None` (the default), no `limit` query parameter is sent so
+            all pending records are returned.
+          - For single-invoice/PO lookups where `invoice_number` or `po_number` is passed
+            without `extract_type` (`extract_type=None`), `extractType` is omitted from query
+            parameters so `dbo.bspGetAccountingExtract` finds the record regardless of fee sign.
         """
-        params: dict[str, Any] = {
-            "limit": int(limit),
-        }
+        params: dict[str, Any] = {}
+        if limit is not None and int(limit) > 0:
+            params["limit"] = int(limit)
         if extract_type is not None and str(extract_type).strip():
             params["extractType"] = str(extract_type).strip()
         if posted_date is not None and str(posted_date).strip():
@@ -502,7 +505,7 @@ class BurgessApiClient:
         logger.info(
             "Fetching pending SupplyPro orders (extractType=%s, limit=%s, postedDate=%s, invoiceNumber=%s, poNumber=%s)",
             params.get("extractType"),
-            params["limit"],
+            params.get("limit", "ALL"),
             params.get("postedDate", "today-CT"),
             params.get("invoiceNumber"),
             params.get("poNumber"),

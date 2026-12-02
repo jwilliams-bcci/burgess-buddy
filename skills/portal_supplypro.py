@@ -353,7 +353,7 @@ class SupplyProParameters(BaseModel):
     target_portal: str = Field(default="SupplyPro", alias="targetPortal")
     model_name: str = Field(default=DEFAULT_GEMINI_MODEL, alias="modelName")
     extract_type: str = Field(default="Revenue", alias="extractType")
-    batch_limit: int = Field(default=50, alias="batchLimit", ge=1)
+    batch_limit: Optional[int] = Field(default=None, alias="batchLimit")
     posted_date: Optional[str] = Field(default=None, alias="postedDate")
     division: Optional[str] = Field(default=None)
     po: Optional[str] = Field(default=None, alias="poNumber")
@@ -2622,7 +2622,12 @@ def run_supplypro_sync(
                     fetch_expected_order_from_db(active_po_number, fallback_params=parsed_params)
                 ]
         elif parsed_params.po_queue:
-            for queued_po in parsed_params.po_queue[: parsed_params.batch_limit]:
+            queued_slice = (
+                parsed_params.po_queue[: parsed_params.batch_limit]
+                if parsed_params.batch_limit
+                else parsed_params.po_queue
+            )
+            for queued_po in queued_slice:
                 clean_po = str(queued_po).strip()
                 if clean_po:
                     orders_to_process.append(fetch_expected_order_from_db(clean_po, fallback_params=parsed_params))
