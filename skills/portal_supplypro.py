@@ -4,6 +4,7 @@ Gemini 2.5 Flash 4-factor semantic reconciliation auditing, daily batch queue
 processing via BurgessApi, and token/cost telemetry.
 """
 
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import inspect
 import json
@@ -2632,10 +2633,11 @@ def run_supplypro_sync(
                 if clean_po:
                     orders_to_process.append(fetch_expected_order_from_db(clean_po, fallback_params=parsed_params))
         else:
+            batch_posted_date = active_posted_date or datetime.now().strftime("%Y-%m-%d")
             raw_pending = client.get_pending_supplypro_orders(
                 extract_type=parsed_params.extract_type,
                 limit=parsed_params.batch_limit,
-                posted_date=active_posted_date,
+                posted_date=batch_posted_date,
             )
             orders_to_process = [
                 normalize_pending_order_record(item)
