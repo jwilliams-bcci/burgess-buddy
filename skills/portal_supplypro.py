@@ -46,6 +46,20 @@ class SupplyProSessionExpiredError(RuntimeError):
 class SupplyProCsrBlockedError(RuntimeError):
     """Raised when an open SupplyPro order has its 'Complete Order' action missing or disabled."""
 
+
+class SupplyProOrderSkippedStatusError(RuntimeError):
+    """
+    Raised when a PO is found in SupplyPro Order Search (`orderlist.asp`),
+    but its far-right Order Status is neither 'O: Accepted' nor 'O: Complete' (e.g., 'O: Cancelled').
+    """
+
+    def __init__(self, po_number: str, order_status: str):
+        self.po_number = po_number
+        self.order_status = order_status
+        super().__init__(
+            f"Exception: Skipped PO {po_number} in SupplyPro — Order Status is '{order_status}' (only 'O: Accepted' or 'O: Complete' is reconciled)"
+        )
+
 # Gemini 2.5 Flash standard pricing (USD per 1M tokens)
 GEMINI_25_FLASH_INPUT_COST_PER_1M = 0.30
 GEMINI_25_FLASH_OUTPUT_COST_PER_1M = 2.50
@@ -1092,6 +1106,7 @@ class SupplyProPortalDriver:
         self._browser = None
         self._context = None
         self._page = None
+        self._last_selected_row_o_status: Optional[str] = None
 
     def _active_target(self):
         """Returns the best active page or content frame for DOM interaction."""
@@ -1123,13 +1138,16 @@ class SupplyProPortalDriver:
             except Exception:
                 continue
 
-        if self._page and target is self._page:
-            for frame in self._page.frames:
-                if frame is self._page.main_frame:
+        if self._page:
+            fallback_contexts = [self._page] + [
+                f for f in self._page.frames if f is not target and f is not self._page.main_frame
+            ]
+            for ctx in fallback_contexts:
+                if ctx is target:
                     continue
                 for selector in selectors:
                     try:
-                        loc = frame.locator(selector).first
+                        loc = ctx.locator(selector).first
                         if loc.is_visible():
                             return loc
                     except Exception:
@@ -1294,11 +1312,20 @@ class SupplyProPortalDriver:
     ):
         """
         Selects the best OrderDetail.asp link on Order Search results (`orderlist.asp`).
-        When multiple PO rows are returned:
-          - If `is_reinspect` is False: filters out rows with `-1`, `(1)`, `First-Time`,
-            or `Reinspect` tags in favor of the standard `TypeName` (`internal_inspection_type`) row.
-          - If `is_reinspect` is True: prefers rows containing reinspection terminology.
+        1. Inspects the far-right 'Order Status / Builder Status' column on each result row:
+           - Priority 1: Selects rows where Order Status is 'O: Accepted' (`O: Accepted`).
+           - Priority 2: If no 'O: Accepted' row exists, selects rows where Order Status is
+             'O: Complete' (`O: Complete` / `O: Completed`) so fee & task can be verified and
+             the order auto-reconciled as Already Complete.
+           - Priority 3: If matching row(s) exist for the PO but none are 'O: Accepted' or
+             'O: Complete' (e.g., 'O: Cancelled'), raises `SupplyProOrderSkippedStatusError`
+             immediately without opening OrderDetail.asp.
+        2. When multiple candidate rows exist for the PO:
+           - If `is_reinspect` is False: filters out rows with `-1`, `(1)`, `First-Time`,
+             or `Reinspect` tags in favor of the standard `TypeName` (`internal_inspection_type`) row.
+           - If `is_reinspect` is True: prefers rows containing reinspection terminology.
         """
+        self._last_selected_row_o_status = None
         detail_link_selectors = [
             f"a:has-text('{po_number}')",
             "a[href*='OrderDetail.asp']",
@@ -1306,60 +1333,130 @@ class SupplyProPortalDriver:
             "a:has-text('Details')",
         ]
 
-        try:
-            row_locator = target.locator(
-                "tr:has(a[href*='OrderDetail.asp' i]), tr:has(a[href*='orderdetail.asp' i])"
-            )
-            row_count = row_locator.count()
-            if row_count > 1:
-                candidates: list[tuple[str, Any]] = []
-                for i in range(row_count):
-                    row_el = row_locator.nth(i)
-                    try:
-                        if not row_el.is_visible():
-                            continue
-                        row_text = (row_el.inner_text(timeout=1500) or "").strip()
-                        link_el = row_el.locator(
-                            f"a:has-text('{po_number}'), a[href*='OrderDetail.asp' i], a[href*='orderdetail.asp' i]"
-                        ).first
-                        if link_el.is_visible():
-                            candidates.append((row_text, link_el))
-                    except Exception:
-                        continue
+        # Wait up to 10s for search result links to appear if the table is still rendering
+        first_link = self._find_visible_locator(target, detail_link_selectors, timeout=10000)
 
-                if len(candidates) > 1:
-                    int_type_lower = _strip_po_brackets(internal_inspection_type or "").lower()
-                    if not is_reinspect:
-                        filtered = [
-                            (txt, lnk)
-                            for txt, lnk in candidates
-                            if not is_reinspection_task_name(txt) and not has_forbidden_first_time_tag(txt)
-                        ]
-                        pool = filtered if filtered else candidates
-                        if int_type_lower:
-                            for txt, lnk in pool:
-                                if int_type_lower in txt.lower():
-                                    return lnk
-                        return pool[0][1]
+        contexts = [target]
+        if self._page:
+            if self._page not in contexts:
+                contexts.append(self._page)
+            for frame in self._page.frames:
+                if frame not in contexts:
+                    contexts.append(frame)
+
+        try:
+            candidates: list[tuple[str, Any]] = []
+            for ctx in contexts:
+                try:
+                    row_locator = ctx.locator(
+                        "tr:has(a[href*='OrderDetail.asp' i]), tr:has(a[href*='orderdetail.asp' i])"
+                    )
+                    row_count = row_locator.count()
+                    for i in range(row_count):
+                        row_el = row_locator.nth(i)
+                        try:
+                            if not row_el.is_visible():
+                                continue
+                            row_text = (row_el.inner_text(timeout=2000) or "").strip()
+                            # Skip nested outer table rows that wrap the entire table header
+                            if "builder order #" in row_text.lower() and "order status" in row_text.lower():
+                                continue
+                            link_el = row_el.locator(
+                                f"a:has-text('{po_number}'), a[href*='OrderDetail.asp' i], a[href*='orderdetail.asp' i]"
+                            ).first
+                            if link_el.is_visible():
+                                candidates.append((row_text, link_el))
+                        except Exception:
+                            continue
+                    if candidates:
+                        break
+                except Exception:
+                    continue
+
+            if candidates:
+                o_status_re = re.compile(r"\bO\s*:\s*([A-Za-z][A-Za-z\s]*)", re.IGNORECASE)
+                accepted_re = re.compile(r"\bO\s*:\s*Accepted\b", re.IGNORECASE)
+                complete_re = re.compile(r"\bO\s*:\s*Complete(?:d)?\b", re.IGNORECASE)
+
+                rows_with_o_status = [
+                    (txt, lnk) for txt, lnk in candidates if o_status_re.search(txt)
+                ]
+                if rows_with_o_status:
+                    accepted_candidates = [
+                        (txt, lnk) for txt, lnk in rows_with_o_status if accepted_re.search(txt)
+                    ]
+                    complete_candidates = [
+                        (txt, lnk) for txt, lnk in rows_with_o_status if complete_re.search(txt)
+                    ]
+                    if accepted_candidates:
+                        self._last_selected_row_o_status = "Accepted"
+                        candidates = accepted_candidates
+                    elif complete_candidates:
+                        self._last_selected_row_o_status = "Complete"
+                        candidates = complete_candidates
+                        logger.info(
+                            "PO %s has 'O: Complete' on Order Search — opening OrderDetail.asp to verify fee & task and auto-reconcile.",
+                            po_number,
+                        )
                     else:
-                        reinspect_rows = [
-                            (txt, lnk)
-                            for txt, lnk in candidates
-                            if is_reinspection_task_name(txt)
-                        ]
-                        if reinspect_rows:
-                            return reinspect_rows[0][1]
+                        statuses: list[str] = []
+                        for txt, _ in rows_with_o_status:
+                            m = o_status_re.search(txt)
+                            if m:
+                                st_label = f"O: {m.group(1).strip().splitlines()[0].strip()}"
+                                if st_label not in statuses:
+                                    statuses.append(st_label)
+                        status_summary = ", ".join(statuses) if statuses else "Not Accepted"
+                        logger.info(
+                            "Skipping PO %s on Order Search — far-right Order Status is %r (expected 'O: Accepted' or 'O: Complete').",
+                            po_number,
+                            status_summary,
+                        )
+                        raise SupplyProOrderSkippedStatusError(
+                            po_number=po_number,
+                            order_status=status_summary,
+                        )
+
+                if len(candidates) == 1:
+                    return candidates[0][1]
+
+                int_type_lower = _strip_po_brackets(internal_inspection_type or "").lower()
+                if not is_reinspect:
+                    filtered = [
+                        (txt, lnk)
+                        for txt, lnk in candidates
+                        if not is_reinspection_task_name(txt) and not has_forbidden_first_time_tag(txt)
+                    ]
+                    pool = filtered if filtered else candidates
+                    if int_type_lower:
+                        for txt, lnk in pool:
+                            if int_type_lower in txt.lower():
+                                return lnk
+                    return pool[0][1]
+                else:
+                    reinspect_rows = [
+                        (txt, lnk)
+                        for txt, lnk in candidates
+                        if is_reinspection_task_name(txt)
+                    ]
+                    if reinspect_rows:
+                        return reinspect_rows[0][1]
+                    return candidates[0][1]
+        except SupplyProOrderSkippedStatusError:
+            raise
         except Exception as row_filter_err:
             logger.debug("Multi-row SupplyPro filter fallback on PO %s: %s", po_number, row_filter_err)
 
-        return self._find_visible_locator(target, detail_link_selectors, timeout=12000)
+        return first_link
 
-    def _is_complete_order_action_available(self, target) -> bool:
+    def _is_complete_order_action_available(self, target, timeout: int = 10000) -> bool:
         """
         Checks whether the 'Complete Order' action dropdown (or checkbox) is present and enabled
-        on SupplyPro's Order Details page. Returns False when CSR-blocked or unavailable.
+        on SupplyPro's Order Details page, waiting up to `timeout` ms (default 10s) so slow
+        SupplyPro page loads never falsely route open orders to the Exception Queue.
+        Returns False when CSR-blocked or unavailable.
         """
-        action_select = self._find_complete_order_select(target, timeout=1500)
+        action_select = self._find_complete_order_select(target, timeout=timeout)
         if action_select is not None:
             try:
                 if hasattr(action_select, "is_disabled") and action_select.is_disabled():
@@ -1379,7 +1476,7 @@ class SupplyProPortalDriver:
             "input[type='checkbox'][id*='complete' i]",
             "input[type='checkbox'][value*='complete' i]",
         ]
-        checkbox = self._find_visible_locator(target, complete_checkbox_selectors, timeout=500)
+        checkbox = self._find_visible_locator(target, complete_checkbox_selectors, timeout=1500)
         if checkbox is not None:
             try:
                 if hasattr(checkbox, "is_disabled") and checkbox.is_disabled():
@@ -1529,8 +1626,37 @@ class SupplyProPortalDriver:
         amount_str = extracted_fields.get("amount", "")
         numeric_amount = self._parse_currency(amount_str)
 
-        action_available = self._is_complete_order_action_available(target)
-        already_complete = self._is_order_already_complete(target, action_select_present=action_available)
+        # Use the authoritative far-right 'O: Accepted' / 'O: Complete' status from Order Search
+        # when available; otherwise fall back to inspecting OrderDetail.asp controls.
+        if self._last_selected_row_o_status == "Complete":
+            already_complete = True
+            action_available = True
+        elif self._last_selected_row_o_status == "Accepted":
+            already_complete = False
+            action_available = self._is_complete_order_action_available(target, timeout=10000)
+        else:
+            fast_action_check = self._is_complete_order_action_available(target, timeout=2500)
+            if fast_action_check:
+                action_available = True
+                already_complete = False
+            else:
+                already_complete = self._is_order_already_complete(target, action_select_present=False)
+                if already_complete:
+                    action_available = True
+                else:
+                    action_available = self._is_complete_order_action_available(target, timeout=10000)
+                    if not action_available:
+                        already_complete = self._is_order_already_complete(target, action_select_present=False)
+
+        effective_status = (
+            "Complete"
+            if self._last_selected_row_o_status == "Complete"
+            else (
+                "Accepted"
+                if self._last_selected_row_o_status == "Accepted"
+                else extracted_fields.get("status", "")
+            )
+        )
 
         scraped_payload = {
             "poNumber": po_number,
@@ -1540,7 +1666,7 @@ class SupplyProPortalDriver:
             "taskDescription": extracted_fields.get("description", ""),
             "amount": numeric_amount if numeric_amount is not None else amount_str,
             "amountText": amount_str,
-            "orderStatus": extracted_fields.get("status", ""),
+            "orderStatus": effective_status,
             "isAlreadyComplete": already_complete,
             "isActionAvailable": True if already_complete else action_available,
             "isCsrBlocked": (not already_complete) and (not action_available),
@@ -1602,37 +1728,59 @@ class SupplyProPortalDriver:
             "status": status,
         }
 
-    def _find_complete_order_select(self, target, timeout: int = 5000):
+    def _find_complete_order_select(self, target, timeout: int = 10000):
         """
         Locates the `<select>` dropdown whose initial value is '-- Select Action --'
-        and that contains an `<option>` for 'Complete Order'.
+        and that contains an `<option>` for 'Complete Order', waiting up to `timeout` ms
+        across all active frames.
         """
         contexts = [target]
-        if self._page and target is self._page:
+        if self._page:
+            if self._page not in contexts:
+                contexts.append(self._page)
             for frame in self._page.frames:
-                if frame is not self._page.main_frame:
+                if frame not in contexts:
                     contexts.append(frame)
 
-        # 1. Filter <select> elements containing an <option> with text 'Complete Order' or '-- Select Action --'
-        for ctx in contexts:
-            try:
-                filtered = ctx.locator("select").filter(
-                    has=ctx.locator("option", has_text="Complete Order")
-                ).first
-                if filtered.is_visible():
-                    return filtered
-            except Exception:
-                pass
-            try:
-                filtered_default = ctx.locator("select").filter(
-                    has=ctx.locator("option", has_text="Select Action")
-                ).first
-                if filtered_default.is_visible():
-                    return filtered_default
-            except Exception:
-                pass
+        def _scan_selects_in_contexts():
+            for ctx in contexts:
+                try:
+                    filtered = ctx.locator("select").filter(
+                        has=ctx.locator("option", has_text="Complete Order")
+                    ).first
+                    if filtered.is_visible():
+                        return filtered
+                except Exception:
+                    pass
+                try:
+                    filtered_default = ctx.locator("select").filter(
+                        has=ctx.locator("option", has_text="Select Action")
+                    ).first
+                    if filtered_default.is_visible():
+                        return filtered_default
+                except Exception:
+                    pass
+                # Also inspect all visible <select> elements by their <option> text directly
+                try:
+                    select_Group = ctx.locator("select")
+                    sel_count = select_Group.count()
+                    for idx in range(sel_count):
+                        sel_el = select_Group.nth(idx)
+                        if not sel_el.is_visible():
+                            continue
+                        opt_texts = [t.strip().lower() for t in sel_el.locator("option").all_inner_texts()]
+                        if any("complete order" in t or "select action" in t for t in opt_texts):
+                            return sel_el
+                except Exception:
+                    pass
+            return None
 
-        # 2. Fallback to explicit CSS/Playwright selectors with wait timeout
+        # 1. Immediate scan across all contexts
+        found = _scan_selects_in_contexts()
+        if found is not None:
+            return found
+
+        # 2. Wait up to `timeout` ms for the action <select> to appear on slow SupplyPro pages
         select_selectors = [
             "select[name='execute_actions']",
             "select:has(option:has-text('Complete Order'))",
@@ -1644,22 +1792,18 @@ class SupplyProPortalDriver:
         if loc is not None:
             return loc
 
-        # 3. Re-check filtered locator after wait
-        for ctx in contexts:
-            try:
-                filtered = ctx.locator("select").filter(
-                    has=ctx.locator("option", has_text="Complete Order")
-                ).first
-                if filtered.is_visible():
-                    return filtered
-            except Exception:
-                continue
-        return None
+        # 3. Re-scan all contexts after wait
+        return _scan_selects_in_contexts()
 
     def _is_order_already_complete(self, target, action_select_present: bool = False) -> bool:
         """
         Determines whether the SupplyPro Order Details page indicates the order is
-        already Complete (and the action `<select>` dropdown has disappeared).
+        genuinely Already Complete:
+          - Returns False immediately if the 'Complete Order' action dropdown is present.
+          - Returns False if the order status is explicitly Open, Received, Accepted,
+            Pending, In Progress, Assigned, or New.
+          - Returns True ONLY if Order Status is explicitly 'Complete' / 'Completed'
+            OR 'Completed Date:' / 'Date Completed:' is followed by an actual date (MM/DD/YYYY).
         """
         if action_select_present:
             return False
@@ -1674,22 +1818,19 @@ class SupplyProPortalDriver:
                 except Exception:
                     raw_text = ""
 
-        status_patterns = [
-            r"(?:Order\s*Status|Status)\s*[:\-]?\s*Complete(?:d)?\b",
-            r"\bStatus\b[\s\t:\-]*Complete(?:d)?\b",
-            r"\bOrder\s+Complete(?:d)?\b",
-            r"\bCompleted\s+Date\b",
-            r"\bDate\s+Completed\b",
+        # If an explicit open/active status is shown, it is NOT complete
+        open_status_pat = r"(?:Order\s*Status|Status)\s*[:\-]\s*(Open|Received|Accepted|Pending|In\s*Progress|Assigned|New)\b"
+        if re.search(open_status_pat, raw_text, flags=re.IGNORECASE):
+            return False
+
+        # Strict completed status or populated Completed Date (e.g., Completed Date: 12/01/2026)
+        strict_complete_patterns = [
+            r"(?:Order\s*Status|Status)\s*[:\-]\s*Complete(?:d)?\b",
+            r"(?:Completed\s+Date|Date\s+Completed)\s*[:\-]?\s*\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}",
         ]
-        for pat in status_patterns:
+        for pat in strict_complete_patterns:
             if re.search(pat, raw_text, flags=re.IGNORECASE):
                 return True
-
-        # On OrderDetail.asp, if the action <select> dropdown has disappeared and
-        # 'Complete' / 'Completed' appears in the order detail text, treat as Already Complete
-        current_url = (self._page.url if self._page else "") or ""
-        if "orderdetail.asp" in current_url.lower() and re.search(r"\bComplete(?:d)?\b", raw_text, flags=re.IGNORECASE):
-            return True
 
         return False
 
@@ -1723,8 +1864,8 @@ class SupplyProPortalDriver:
 
         target = self._active_target()
 
-        # Check upfront if the action dropdown is absent and the order is already Complete
-        initial_select = self._find_complete_order_select(target, timeout=2000)
+        # Check upfront if the action dropdown is absent and the order is genuinely Already Complete
+        initial_select = self._find_complete_order_select(target, timeout=4000)
         if initial_select is None and self._is_order_already_complete(target, action_select_present=False):
             logger.info("Order is already Complete in SupplyPro — skipping")
             return "Already Complete"
@@ -1739,19 +1880,23 @@ class SupplyProPortalDriver:
         ]
         if invoice_number:
             logger.info("Populating Supplier's Order Number with %r...", invoice_number)
-            if self._fill_first_matching(target, supplier_order_selectors, str(invoice_number), timeout=4000):
+            if self._fill_first_matching(target, supplier_order_selectors, str(invoice_number), timeout=5000):
                 update_sup_btn = self._find_visible_locator(
                     target,
                     ["input[name='cmdSubmit2']", "input[value*='Update Supplier Info']"],
-                    timeout=3000,
+                    timeout=4000,
                 )
                 if update_sup_btn is not None:
                     with self._page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
                         update_sup_btn.click(timeout=5000)
+                    try:
+                        self._page.wait_for_load_state("networkidle", timeout=10000)
+                    except Exception:
+                        pass
                     target = self._active_target()
 
         action_selected = False
-        action_select = self._find_complete_order_select(target, timeout=5000)
+        action_select = self._find_complete_order_select(target, timeout=12000)
         if action_select is not None:
             self._select_complete_order_option(action_select)
             action_selected = True
@@ -2308,14 +2453,32 @@ def _is_csr_blocked_error(err: Exception) -> bool:
 
 
 def _is_scraped_order_already_complete(scraped_data: dict[str, Any]) -> bool:
-    """Returns True if the scraped OrderDetail payload indicates the order is already Complete."""
+    """
+    Returns True ONLY if the scraped OrderDetail payload indicates the order is genuinely
+    Already Complete (status is explicitly Complete/Completed or Completed Date is populated
+    with an actual date, and the 'Complete Order' action dropdown is not present).
+    """
     if scraped_data.get("isAlreadyComplete") is True:
         return True
     status_str = str(scraped_data.get("orderStatus") or "").strip().lower()
+    if status_str in ("open", "received", "accepted", "pending", "in progress", "assigned", "new"):
+        return False
     if status_str in ("complete", "completed"):
         return True
     raw_text = str(scraped_data.get("rawPageText") or "")
-    if re.search(r"(?:Order\s*Status|Status)\s*[:\-]?\s*Complete(?:d)?\b", raw_text, flags=re.IGNORECASE):
+    if re.search(
+        r"(?:Order\s*Status|Status)\s*[:\-]\s*(Open|Received|Accepted|Pending|In\s*Progress|Assigned|New)\b",
+        raw_text,
+        flags=re.IGNORECASE,
+    ):
+        return False
+    if re.search(r"(?:Order\s*Status|Status)\s*[:\-]\s*Complete(?:d)?\b", raw_text, flags=re.IGNORECASE):
+        return True
+    if re.search(
+        r"(?:Completed\s+Date|Date\s+Completed)\s*[:\-]?\s*\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}",
+        raw_text,
+        flags=re.IGNORECASE,
+    ):
         return True
     return False
 
@@ -2373,6 +2536,18 @@ def _scrape_po_with_session_recovery(
         raise
 
 
+def _is_skipped_status_error(err: Exception) -> bool:
+    """Returns True if the order was skipped on Order Search because Order Status was neither 'O: Accepted' nor 'O: Complete'."""
+    if isinstance(err, SupplyProOrderSkippedStatusError):
+        return True
+    msg = str(err).lower()
+    return (
+        "only 'o: accepted'" in msg
+        or "only 'o: accepted' or 'o: complete' is reconciled" in msg
+        or "order status is 'o:" in msg
+    )
+
+
 def _search_po_with_fallback(
     driver: Any,
     po_item: NormalizedPOLookup,
@@ -2381,9 +2556,10 @@ def _search_po_with_fallback(
 ) -> tuple[str, dict[str, Any]]:
     """
     Two-Step SupplyPro Search (Rules 2.3 & 4.1):
-    Searches SupplyPro using `po_item.primary_po`. If zero results return and
-    `po_item.fallback_po` is set, immediately retries with `po_item.fallback_po`.
-    Returns `(matched_po, scraped_data)` or raises `SupplyProOrderNotFoundError`.
+    Searches SupplyPro using `po_item.primary_po`. If zero results return (or only a non-Accepted
+    row is found) and `po_item.fallback_po` is set, immediately retries with `po_item.fallback_po`.
+    Returns `(matched_po, scraped_data)` or raises `SupplyProOrderNotFoundError` /
+    `SupplyProOrderSkippedStatusError`.
     """
     try:
         scraped = _scrape_po_with_session_recovery(
@@ -2394,19 +2570,25 @@ def _search_po_with_fallback(
         )
         return po_item.primary_po, scraped
     except Exception as primary_err:
-        if _is_not_found_error(primary_err) and po_item.fallback_po:
+        if (_is_not_found_error(primary_err) or _is_skipped_status_error(primary_err)) and po_item.fallback_po:
             logger.info(
-                "Primary PO %r not found in SupplyPro; retrying with fallback PO %r...",
+                "Primary PO %r (%s) -> retrying with fallback PO %r...",
                 po_item.primary_po,
+                primary_err,
                 po_item.fallback_po,
             )
-            scraped = _scrape_po_with_session_recovery(
-                driver,
-                po_item.fallback_po,
-                is_reinspect=is_reinspect,
-                internal_inspection_type=internal_inspection_type,
-            )
-            return po_item.fallback_po, scraped
+            try:
+                scraped = _scrape_po_with_session_recovery(
+                    driver,
+                    po_item.fallback_po,
+                    is_reinspect=is_reinspect,
+                    internal_inspection_type=internal_inspection_type,
+                )
+                return po_item.fallback_po, scraped
+            except Exception as fallback_err:
+                if _is_skipped_status_error(primary_err) and _is_not_found_error(fallback_err):
+                    raise primary_err from fallback_err
+                raise
         raise
 
 
@@ -2744,6 +2926,11 @@ def run_supplypro_sync(
                         )
                         last_scraped_data = scraped_data
                     except Exception as search_err:
+                        if _is_skipped_status_error(search_err):
+                            skip_note = str(search_err)
+                            logger.info("Skipping PO %s: %s", raw_po, skip_note)
+                            group_exception_notes.append(skip_note)
+                            break
                         if _is_not_found_error(search_err):
                             missing_note = f"Exception: Missing PO in SupplyPro (searched: {searched_desc})"
                             logger.warning("PO %s missing in SupplyPro: %s", raw_po, missing_note)
