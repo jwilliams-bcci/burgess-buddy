@@ -478,6 +478,8 @@ class BurgessApiClient:
         posted_date: Optional[str] = None,
         invoice_number: Optional[str] = None,
         po_number: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """
         Fetches pending SupplyPro accounting extract records awaiting portal reconciliation.
@@ -486,6 +488,8 @@ class BurgessApiClient:
         Note:
           - When `limit` is `None` (the default), no `limit` query parameter is sent so
             all pending records are returned.
+          - Supports single-day filtering via `posted_date` or multi-day date range filtering
+            via `start_date` and `end_date` (`YYYY-MM-DD`).
           - For single-invoice/PO lookups where `invoice_number` or `po_number` is passed
             without `extract_type` (`extract_type=None`), `extractType` is omitted from query
             parameters so `dbo.bspGetAccountingExtract` finds the record regardless of fee sign.
@@ -497,16 +501,22 @@ class BurgessApiClient:
             params["extractType"] = str(extract_type).strip()
         if posted_date is not None and str(posted_date).strip():
             params["postedDate"] = str(posted_date).strip()
+        if start_date is not None and str(start_date).strip():
+            params["startDate"] = str(start_date).strip()
+        if end_date is not None and str(end_date).strip():
+            params["endDate"] = str(end_date).strip()
         if invoice_number is not None and str(invoice_number).strip():
             params["invoiceNumber"] = str(invoice_number).strip()
         if po_number is not None and str(po_number).strip():
             params["poNumber"] = str(po_number).strip()
 
         logger.info(
-            "Fetching pending SupplyPro orders (extractType=%s, limit=%s, postedDate=%s, invoiceNumber=%s, poNumber=%s)",
+            "Fetching pending SupplyPro orders (extractType=%s, limit=%s, postedDate=%s, startDate=%s, endDate=%s, invoiceNumber=%s, poNumber=%s)",
             params.get("extractType"),
             params.get("limit", "ALL"),
-            params.get("postedDate", "today-CT"),
+            params.get("postedDate", "today-CT" if not params.get("startDate") else None),
+            params.get("startDate"),
+            params.get("endDate"),
             params.get("invoiceNumber"),
             params.get("poNumber"),
         )

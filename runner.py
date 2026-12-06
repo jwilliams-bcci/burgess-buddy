@@ -356,13 +356,16 @@ def _invoke_skill_handler(
     prompt_instructions: Optional[str] = None,
     execution_id: Optional[int] = None,
     posted_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     api_client: Optional[BurgessApiClient] = None,
     cost_tracker: Optional[CostTracker] = None,
 ) -> SkillExecutionResult:
     """
     Invokes the resolved skill handler, passing optional context arguments
     (`po`, `invoice_number`, `user_note`, `prompt_instructions`, `execution_id`,
-    `posted_date`, `api_client`, `cost_tracker`) when accepted by the handler's function signature.
+    `posted_date`, `start_date`, `end_date`, `api_client`, `cost_tracker`) when accepted
+    by the handler's function signature.
     """
     sig = inspect.signature(handler)
     kwargs: dict[str, Any] = {}
@@ -373,6 +376,8 @@ def _invoke_skill_handler(
         "prompt_instructions": prompt_instructions,
         "execution_id": execution_id,
         "posted_date": posted_date,
+        "start_date": start_date,
+        "end_date": end_date,
         "api_client": api_client,
         "cost_tracker": cost_tracker,
     }
@@ -417,6 +422,8 @@ def execute_job(
     dry_run: bool = False,
     po: Optional[str] = None,
     posted_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     execution_id: Optional[int] = None,
     invoice_number: Optional[str] = None,
     user_note: Optional[str] = None,
@@ -488,6 +495,30 @@ def execute_job(
                 or _clean_optional_str(_get_field(run_params, "postedDate", "posted_date", "PostedDate"))
                 or _clean_optional_str(_get_field(site_params, "postedDate", "posted_date", "PostedDate"))
                 or _clean_optional_str(_get_field(parameters, "postedDate", "posted_date", "PostedDate"))
+            )
+            resolved_start_date = (
+                _clean_optional_str(start_date)
+                or _clean_optional_str(
+                    _get_field(run_params, "startDate", "start_date", "StartDate", "fromDate", "from_date")
+                )
+                or _clean_optional_str(
+                    _get_field(site_params, "startDate", "start_date", "StartDate", "fromDate", "from_date")
+                )
+                or _clean_optional_str(
+                    _get_field(parameters, "startDate", "start_date", "StartDate", "fromDate", "from_date")
+                )
+            )
+            resolved_end_date = (
+                _clean_optional_str(end_date)
+                or _clean_optional_str(
+                    _get_field(run_params, "endDate", "end_date", "EndDate", "toDate", "to_date")
+                )
+                or _clean_optional_str(
+                    _get_field(site_params, "endDate", "end_date", "EndDate", "toDate", "to_date")
+                )
+                or _clean_optional_str(
+                    _get_field(parameters, "endDate", "end_date", "EndDate", "toDate", "to_date")
+                )
             )
             resolved_invoice_number = (
                 _clean_optional_str(invoice_number)
@@ -562,6 +593,10 @@ def execute_job(
                 parameters["invoiceNumber"] = resolved_invoice_number
             if resolved_posted_date:
                 parameters["postedDate"] = resolved_posted_date
+            if resolved_start_date:
+                parameters["startDate"] = resolved_start_date
+            if resolved_end_date:
+                parameters["endDate"] = resolved_end_date
             if resolved_user_note:
                 parameters["userNote"] = resolved_user_note
 
@@ -611,6 +646,8 @@ def execute_job(
                 prompt_instructions=prompt_instructions,
                 execution_id=active_execution_id,
                 posted_date=resolved_posted_date,
+                start_date=resolved_start_date,
+                end_date=resolved_end_date,
                 api_client=client,
                 cost_tracker=cost_tracker,
             )
@@ -800,7 +837,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--posted-date",
         type=str,
         default=None,
-        help="Optional AccountingPostedDate filter (YYYY-MM-DD) when fetching pending batch orders.",
+        help="Optional single AccountingPostedDate filter (YYYY-MM-DD) when fetching pending batch orders.",
+    )
+    parser.add_argument(
+        "--start-date",
+        type=str,
+        default=None,
+        help="Optional inclusive start date (YYYY-MM-DD) for a multi-day date range reconciliation batch.",
+    )
+    parser.add_argument(
+        "--end-date",
+        type=str,
+        default=None,
+        help="Optional inclusive end date (YYYY-MM-DD) for a multi-day date range reconciliation batch.",
     )
     parser.add_argument(
         "--user-id",
@@ -833,6 +882,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         dry_run=args.dry_run,
         po=args.po,
         posted_date=args.posted_date,
+        start_date=args.start_date,
+        end_date=args.end_date,
         execution_id=args.execution_id,
         invoice_number=args.invoice,
         user_note=args.user_note,

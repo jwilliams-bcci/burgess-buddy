@@ -4,7 +4,7 @@ Gemini 2.5 Flash 4-factor semantic reconciliation auditing, daily batch queue
 processing via BurgessApi, and token/cost telemetry.
 """
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import inspect
 import json
@@ -323,6 +323,24 @@ def unpack_skill_parameters(raw_parameters: Any) -> dict[str, Any]:
         merged.pop("postedDate", None)
         merged.pop("posted_date", None)
 
+    start_val = _get_case_insensitive(
+        merged, "startDate", "start_date", "StartDate", "fromDate", "from_date", "FromDate"
+    )
+    if start_val is not None and str(start_val).strip():
+        merged["startDate"] = str(start_val).strip()
+    else:
+        merged.pop("startDate", None)
+        merged.pop("start_date", None)
+
+    end_val = _get_case_insensitive(
+        merged, "endDate", "end_date", "EndDate", "toDate", "to_date", "ToDate"
+    )
+    if end_val is not None and str(end_val).strip():
+        merged["endDate"] = str(end_val).strip()
+    else:
+        merged.pop("endDate", None)
+        merged.pop("end_date", None)
+
     inv_val = _get_case_insensitive(merged, "invoiceNumber", "invoice_number", "invoice", "InvoiceNumber")
     if inv_val is not None and str(inv_val).strip():
         merged["invoiceNumber"] = str(inv_val).strip()
@@ -370,6 +388,8 @@ class SupplyProParameters(BaseModel):
     extract_type: str = Field(default="Revenue", alias="extractType")
     batch_limit: Optional[int] = Field(default=None, alias="batchLimit")
     posted_date: Optional[str] = Field(default=None, alias="postedDate")
+    start_date: Optional[str] = Field(default=None, alias="startDate")
+    end_date: Optional[str] = Field(default=None, alias="endDate")
     division: Optional[str] = Field(default=None)
     po: Optional[str] = Field(default=None, alias="poNumber")
     po_queue: list[str] = Field(default_factory=list, alias="poQueue")
@@ -2682,6 +2702,45 @@ def _resolve_marked_orders(
     return resolved_orders
 
 
+def _parse_iso_date(raw_date: Optional[str]) -> Optional[date]:
+    """Parses a YYYY-MM-DD (or ISO-8601 timestamp) string into a `datetime.date`."""
+    if not raw_date or not str(raw_date).strip():
+        return None
+    clean = str(raw_date).strip()[:10]
+    try:
+        return datetime.strptime(clean, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _expand_date_range(
+    start_date: Optional[str],
+    end_date: Optional[str],
+    max_days: int = 31,
+) -> list[str]:
+    """
+    Expands `[start_date .. end_date]` into an inclusive list of `YYYY-MM-DD` date strings,
+    capped at `max_days` (default 31 days) for safety.
+    """
+    start_dt = _parse_iso_date(start_date) or _parse_iso_date(end_date)
+    end_dt = _parse_iso_date(end_date) or start_dt
+    if start_dt is None or end_dt is None:
+        return []
+    if start_dt > end_dt:
+        start_dt, end_dt = end_dt, start_dt
+    total_days = (end_dt - start_dt).days + 1
+    if total_days > max_days:
+        logger.warning(
+            "Requested date range %s..%s spans %d days; capping at %d days.",
+            start_dt.isoformat(),
+            end_dt.isoformat(),
+            total_days,
+            max_days,
+        )
+        total_days = max_days
+    return [(start_dt + timedelta(days=offset)).isoformat() for offset in range(total_days)]
+
+
 def run_supplypro_sync(
     parameters: dict[str, Any],
     allowed_skills: Optional[list[str]] = None,
@@ -2692,6 +2751,8 @@ def run_supplypro_sync(
     prompt_instructions: Optional[str] = None,
     execution_id: Optional[int] = None,
     posted_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     api_client: Optional[BurgessApiClient] = None,
     cost_tracker: Optional[CostTracker] = None,
 ) -> SkillExecutionResult:
@@ -2723,12 +2784,18 @@ def run_supplypro_sync(
         unpacked_params["executionId"] = int(execution_id)
     if posted_date:
         unpacked_params["postedDate"] = str(posted_date).strip()
+    if start_date:
+        unpacked_params["startDate"] = str(start_date).strip()
+    if end_date:
+        unpacked_params["endDate"] = str(end_date).strip()
 
     parsed_params = SupplyProParameters.model_validate(unpacked_params)
     if not dry_run and parsed_params.dry_run is True:
         dry_run = True
     active_execution_id = execution_id if execution_id is not None else parsed_params.execution_id
     active_posted_date = posted_date or parsed_params.posted_date
+    active_start_date = start_date or parsed_params.start_date
+    active_end_date = end_date or parsed_params.end_date
     active_po_number = (str(po).strip() if po else None) or (
         str(parsed_params.po).strip() if parsed_params.po else None
     )
@@ -2814,6 +2881,36 @@ def run_supplypro_sync(
                 clean_po = str(queued_po).strip()
                 if clean_po:
                     orders_to_process.append(fetch_expected_order_from_db(clean_po, fallback_params=parsed_params))
+        elif active_start_date or active_end_date:
+            date_range_days = _expand_date_range(active_start_date, active_end_date)
+            progress_logger.info(
+                "Fetching pending orders across date range %s to %s (%d day(s))",
+                date_range_days[0] if date_range_days else active_start_date,
+                date_range_days[-1] if date_range_days else active_end_date,
+                len(date_range_days),
+            )
+            seen_range_keys: set[tuple[str, str]] = set()
+            for day_str in date_range_days:
+                raw_day_pending = client.get_pending_supplypro_orders(
+                    extract_type=parsed_params.extract_type,
+                    limit=parsed_params.batch_limit,
+                    posted_date=day_str,
+                )
+                for item in raw_day_pending:
+                    if not _get_case_insensitive(item, "poNumber", "PONumber", "po"):
+                        continue
+                    norm_rec = normalize_pending_order_record(item)
+                    rec_key = (
+                        str(norm_rec.get("invoiceNumber") or "").strip(),
+                        str(norm_rec.get("poNumber") or "").strip(),
+                    )
+                    if rec_key not in seen_range_keys:
+                        seen_range_keys.add(rec_key)
+                        orders_to_process.append(norm_rec)
+                        if parsed_params.batch_limit and len(orders_to_process) >= parsed_params.batch_limit:
+                            break
+                if parsed_params.batch_limit and len(orders_to_process) >= parsed_params.batch_limit:
+                    break
         else:
             batch_posted_date = active_posted_date or datetime.now().strftime("%Y-%m-%d")
             raw_pending = client.get_pending_supplypro_orders(
@@ -2831,9 +2928,14 @@ def run_supplypro_sync(
         progress_logger.info("Loaded %d pending orders", total_orders)
 
         if not orders_to_process:
+            date_label = (
+                f"dateRange={active_start_date or active_end_date}..{active_end_date or active_start_date}"
+                if (active_start_date or active_end_date)
+                else f"postedDate={active_posted_date or 'today-CT'}"
+            )
             empty_summary = (
                 f"{mode_prefix}SupplyPro Reconciliation ({parsed_params.extract_type}): "
-                f"0 pending records found (postedDate={active_posted_date or 'today-CT'})."
+                f"0 pending records found ({date_label})."
             )
             logger.info(empty_summary)
             return SkillExecutionResult(
