@@ -369,13 +369,15 @@ class BurgessApiClient:
             outputSummary, errorMessage, estimatedCost, inputTokens, outputTokens
         }
         """
+        bounded_summary = (summary or "")[:1000]
+        bounded_error = str(error)[:1000] if error is not None else None
         payload = {
             "status": status,
             "recordsProcessed": int(processed),
             "recordsFailed": int(failed),
             "recordsException": int(exceptions or 0),
-            "outputSummary": summary or "",
-            "errorMessage": error,
+            "outputSummary": bounded_summary,
+            "errorMessage": bounded_error,
             "estimatedCost": round(float(estimated_cost or 0.0), 6),
             "inputTokens": int(input_tokens or 0),
             "outputTokens": int(output_tokens or 0),
@@ -433,15 +435,16 @@ class BurgessApiClient:
         data["triggerType"] = "Scheduled" if trigger_str.lower() == "scheduled" else "Manual"
         return data
 
-    def append_execution_log(self, execution_id: int, log_chunk: str) -> None:
+    def append_execution_log(self, execution_id: int, log_chunk: str) -> bool:
         """
         Streams a buffered console log chunk to BurgessApi for live UI progress viewing.
         Endpoint: POST /api/agent/executions/{execution_id}/logs
         Body: { "logChunk": log_chunk }
-        Fails silently on transient HTTP errors so logging never crashes a batch.
+        Returns True if the server indicates the execution has been cancelled (`isCancelled: true`
+        or `status: "Cancelled"`), else False. Fails silently on transient HTTP errors.
         """
         if not log_chunk:
-            return
+            return False
         url = self._normalize_endpoint(f"/api/agent/executions/{execution_id}/logs")
         try:
             headers: dict[str, str] = {}
@@ -450,7 +453,7 @@ class BurgessApiClient:
             response = self._client.request(
                 method="POST",
                 url=url,
-                json={"logChunk": log_chunk},
+                json={"logChunk": log_chunk[:4000]},
                 headers=headers,
             )
             if response.status_code == 401 and self.client_id and self.client_secret:
@@ -458,18 +461,58 @@ class BurgessApiClient:
                 token = self._get_valid_token()
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
-                    self._client.request(
+                    response = self._client.request(
                         method="POST",
                         url=url,
-                        json={"logChunk": log_chunk},
+                        json={"logChunk": log_chunk[:4000]},
                         headers=headers,
                     )
+            if 200 <= response.status_code < 300:
+                try:
+                    body = response.json()
+                    if isinstance(body, dict):
+                        if body.get("isCancelled") is True:
+                            return True
+                        st = str(body.get("status") or body.get("Status") or "").strip().lower()
+                        if st in ("cancelled", "canceled", "stopped"):
+                            return True
+                except Exception:
+                    pass
         except Exception as exc:
             logger.debug(
                 "Ignored transient error in append_execution_log(execution_id=%s): %s",
                 execution_id,
                 exc,
             )
+        return False
+
+    def is_execution_cancelled(self, execution_id: int) -> bool:
+        """
+        Checks whether an active execution has been marked as `Cancelled` in BurgessApi.
+        """
+        try:
+            data = self.get_execution(execution_id)
+            st = str(
+                _extract_raw_field(data, ("status", "Status")) or ""
+            ).strip().lower()
+            return st in ("cancelled", "canceled", "stopped")
+        except Exception:
+            return False
+
+    def cancel_execution(self, execution_id: int, reason: Optional[str] = None) -> dict[str, Any]:
+        """
+        Requests cancellation of a running execution on BurgessApi.
+        Endpoint: POST /api/agent/executions/{execution_id}/cancel
+        """
+        payload: dict[str, Any] = {}
+        if reason:
+            payload["reason"] = str(reason).strip()
+        result = self._request(
+            "POST",
+            f"/api/agent/executions/{execution_id}/cancel",
+            json_data=payload,
+        )
+        return result if isinstance(result, dict) else {"result": result}
 
     def get_pending_supplypro_orders(
         self,

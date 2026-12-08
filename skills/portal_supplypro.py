@@ -4,6 +4,7 @@ Gemini 2.5 Flash 4-factor semantic reconciliation auditing, daily batch queue
 processing via BurgessApi, and token/cost telemetry.
 """
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import inspect
@@ -11,8 +12,10 @@ import json
 import logging
 import os
 from pathlib import Path
+import queue
 import re
-from typing import Any, Optional
+import threading
+from typing import Any, Callable, Optional
 
 # Ensure OpenSSL legacy handshake config is active before loading SQL Server drivers on macOS
 _cnf_path = Path(__file__).resolve().parent.parent / "openssl_legacy.cnf"
@@ -375,6 +378,18 @@ def unpack_skill_parameters(raw_parameters: Any) -> dict[str, Any]:
     if model_val is not None and str(model_val).strip():
         merged["modelName"] = str(model_val).strip()
 
+    workers_val = _get_case_insensitive(
+        merged, "maxWorkers", "max_workers", "MaxWorkers", "workers", "concurrency"
+    )
+    if workers_val is not None and str(workers_val).strip().isdigit():
+        merged["maxWorkers"] = max(1, int(str(workers_val).strip()))
+
+    recycle_val = _get_case_insensitive(
+        merged, "browserRecycleInterval", "browser_recycle_interval", "recycleInterval"
+    )
+    if recycle_val is not None and str(recycle_val).strip().isdigit():
+        merged["browserRecycleInterval"] = max(10, int(str(recycle_val).strip()))
+
     return merged
 
 
@@ -387,6 +402,8 @@ class SupplyProParameters(BaseModel):
     model_name: str = Field(default=DEFAULT_GEMINI_MODEL, alias="modelName")
     extract_type: str = Field(default="Revenue", alias="extractType")
     batch_limit: Optional[int] = Field(default=None, alias="batchLimit")
+    max_workers: Optional[int] = Field(default=None, alias="maxWorkers")
+    browser_recycle_interval: int = Field(default=75, alias="browserRecycleInterval")
     posted_date: Optional[str] = Field(default=None, alias="postedDate")
     start_date: Optional[str] = Field(default=None, alias="startDate")
     end_date: Optional[str] = Field(default=None, alias="endDate")
@@ -1104,29 +1121,120 @@ def match_sql_task_mapping(
     return None
 
 
+def load_supplypro_credentials(
+    extra_accounts: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, str]]:
+    """
+    Loads all configured SupplyPro login credentials from `.env` (and optional `extra_accounts`),
+    deduplicating by username (case-insensitive) so parallel workers never collide on the same
+    SupplyPro user session (`force_signon`).
+
+    Supported `.env` formats:
+      1. Primary account: `SUPPLYPRO_USERNAME` + `SUPPLYPRO_PASSWORD`
+      2. Additional numbered accounts: `SUPPLYPRO_USERNAME_1`..`SUPPLYPRO_USERNAME_10`
+         paired with `SUPPLYPRO_PASSWORD_1`..`SUPPLYPRO_PASSWORD_10`
+      3. `SUPPLYPRO_ACCOUNTS`: comma- or semicolon-separated `username:password` pairs
+      4. `SUPPLYPRO_CREDENTIALS_JSON`: JSON array of `{"username": "...", "password": "..."}`
+    """
+    credentials: list[dict[str, str]] = []
+    seen_users: set[str] = set()
+
+    def _add_cred(user_val: Any, pass_val: Any) -> None:
+        u = str(user_val or "").strip()
+        p = str(pass_val or "").strip()
+        if not u or not p:
+            return
+        u_key = u.lower()
+        if u_key not in seen_users:
+            seen_users.add(u_key)
+            credentials.append({"username": u, "password": p})
+
+    # 1. Primary account in .env
+    _add_cred(os.getenv("SUPPLYPRO_USERNAME"), os.getenv("SUPPLYPRO_PASSWORD"))
+
+    # 2. Numbered accounts in .env (SUPPLYPRO_USERNAME_1 .. SUPPLYPRO_USERNAME_10)
+    for idx in range(1, 11):
+        _add_cred(
+            os.getenv(f"SUPPLYPRO_USERNAME_{idx}"),
+            os.getenv(f"SUPPLYPRO_PASSWORD_{idx}"),
+        )
+
+    # 3. SUPPLYPRO_ACCOUNTS="user1:pass1,user2:pass2"
+    raw_accounts_str = (os.getenv("SUPPLYPRO_ACCOUNTS") or "").strip()
+    if raw_accounts_str:
+        for token in re.split(r"[,\n;]+", raw_accounts_str):
+            part = token.strip()
+            if ":" in part:
+                u_part, p_part = part.split(":", 1)
+                _add_cred(u_part, p_part)
+
+    # 4. SUPPLYPRO_CREDENTIALS_JSON='[{"username":"...","password":"..."}]'
+    raw_json_str = (os.getenv("SUPPLYPRO_CREDENTIALS_JSON") or "").strip()
+    if raw_json_str:
+        try:
+            parsed_json = json.loads(raw_json_str)
+            if isinstance(parsed_json, list):
+                for item in parsed_json:
+                    if isinstance(item, dict):
+                        _add_cred(
+                            _get_case_insensitive(item, "username", "user", "userName"),
+                            _get_case_insensitive(item, "password", "pass"),
+                        )
+        except Exception as json_err:
+            logger.warning("Failed to parse SUPPLYPRO_CREDENTIALS_JSON: %s", json_err)
+
+    # 5. Optional explicit accounts passed via parameters
+    if isinstance(extra_accounts, list):
+        for item in extra_accounts:
+            if isinstance(item, dict):
+                _add_cred(
+                    _get_case_insensitive(item, "username", "user", "userName"),
+                    _get_case_insensitive(item, "password", "pass"),
+                )
+
+    return credentials
+
+
 class SupplyProPortalDriver:
     """
     Playwright browser driver encapsulating the SupplyPro (Hyphen Solutions MH2Supply)
     portal lifecycle: browser setup, login (including force_signon session takeover),
-    PO search, order detail scraping, order completion, and clean sign-out.
+    periodic browser context recycling, PO search, order detail scraping, order completion,
+    and clean sign-out.
     """
 
-    def __init__(self, params: SupplyProParameters, dry_run: bool = False):
+    def __init__(
+        self,
+        params: SupplyProParameters,
+        dry_run: bool = False,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+        worker_id: Optional[int] = None,
+    ):
         self.params = params
         self.dry_run = dry_run
+        self.worker_id = worker_id
         self.login_url = (
             os.getenv("SUPPLYPRO_LOGIN_URL")
             or os.getenv("SUPPLYPRO_PORTAL_URL")
             or params.login_url
         )
-        self.username = os.getenv("SUPPLYPRO_USERNAME", "").strip()
-        self.password = os.getenv("SUPPLYPRO_PASSWORD", "").strip()
+        self.username = (username or os.getenv("SUPPLYPRO_USERNAME", "")).strip()
+        self.password = (password or os.getenv("SUPPLYPRO_PASSWORD", "")).strip()
 
         self._playwright = None
         self._browser = None
         self._context = None
         self._page = None
         self._last_selected_row_o_status: Optional[str] = None
+
+    def _handle_dialog(self, dialog) -> None:
+        """Persistent page dialog listener that automatically accepts SupplyPro JS confirmation alerts."""
+        try:
+            logger.info("Accepting SupplyPro browser confirmation dialog: %s", dialog.message)
+            dialog.accept()
+        except Exception:
+            pass
 
     def _active_target(self):
         """Returns the best active page or content frame for DOM interaction."""
@@ -1220,6 +1328,27 @@ class SupplyProPortalDriver:
             ignore_https_errors=True,
         )
         self._page = self._context.new_page()
+        try:
+            self._page.set_default_timeout(25000)
+            self._page.set_default_navigation_timeout(30000)
+            self._page.on("dialog", self._handle_dialog)
+        except Exception:
+            pass
+
+    def recycle_browser(self) -> None:
+        """
+        Cleanly closes the current Playwright browser/context and launches a fresh
+        Chromium instance + SupplyPro login session to prevent memory bloat and
+        legacy ASP frame exhaustion over 500+ order runs.
+        """
+        logger.info(
+            "Recycling Playwright browser context for SupplyPro user %r...",
+            self.username,
+        )
+        self.teardown_browser()
+        self.setup_browser()
+        self.login()
+        progress_logger.info("Recycled browser session for %s", self.username)
 
     def login(self) -> None:
         """
@@ -1948,19 +2077,6 @@ class SupplyProPortalDriver:
         ]
         logger.info("Clicking 'Update' to complete the order on SupplyPro...")
 
-        def _accept_dialog(dialog) -> None:
-            try:
-                logger.info("Accepting SupplyPro browser confirmation dialog: %s", dialog.message)
-                dialog.accept()
-            except Exception:
-                pass
-
-        if self._page is not None:
-            try:
-                self._page.once("dialog", _accept_dialog)
-            except Exception:
-                pass
-
         if not self._click_first_matching(target, update_btn_selectors, timeout=8000):
             raise RuntimeError("Could not locate 'Update' button on Order Details page.")
 
@@ -2100,11 +2216,19 @@ def audit_order_with_gemini(
         else _extract_reinspect_bool(expected)
     )
     use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "TRUE").strip().upper() == "TRUE"
-    client = genai.Client(
-        vertexai=use_vertex,
-        project=os.getenv("GOOGLE_CLOUD_PROJECT"),
-        location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
-    )
+    try:
+        client = genai.Client(
+            vertexai=use_vertex,
+            project=os.getenv("GOOGLE_CLOUD_PROJECT"),
+            location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
+            http_options=types.HttpOptions(timeout=60000),
+        )
+    except TypeError:
+        client = genai.Client(
+            vertexai=use_vertex,
+            project=os.getenv("GOOGLE_CLOUD_PROJECT"),
+            location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
+        )
 
     po_label = po_number or expected.get("poNumber") or scraped.get("poNumber") or "N/A"
     expected_fee_dec = _to_cents(expected.get("fee"))
@@ -2741,6 +2865,67 @@ def _expand_date_range(
     return [(start_dt + timedelta(days=offset)).isoformat() for offset in range(total_days)]
 
 
+MAX_OUTPUT_SUMMARY_LENGTH = 950
+
+
+def _format_bounded_output_summary(
+    mode_prefix: str,
+    processed_count: int,
+    exception_count: int,
+    failed_count: int,
+    order_summaries: list[str],
+    telemetry_summary: str,
+    max_length: int = MAX_OUTPUT_SUMMARY_LENGTH,
+    cancelled: bool = False,
+) -> str:
+    """
+    Constructs a bounded `OutputSummary` string (<= `max_length` characters, default 950)
+    so `complete_run` never overflows `ai.AgentJobExecutions.OutputSummary` on 500+ order batches.
+    """
+    status_tag = "[CANCELLED] " if cancelled else ""
+    header = (
+        f"{mode_prefix}{status_tag}SupplyPro Reconciliation "
+        f"({processed_count} reconciled, {exception_count} exceptions, {failed_count} failed)"
+    )
+    if not order_summaries:
+        full = f"{header} | {telemetry_summary}"
+        return full[:max_length]
+
+    sample_slice = order_summaries[:5]
+    remaining = len(order_summaries) - len(sample_slice)
+    orders_part = " ; ".join(sample_slice)
+    if remaining > 0:
+        orders_part = f"{orders_part} ; (+{remaining} more orders in CSV/log)"
+
+    candidate = f"{header} | {orders_part} | {telemetry_summary}"
+    if len(candidate) <= max_length:
+        return candidate
+
+    compact = f"{header} ({len(order_summaries)} total orders) | {telemetry_summary}"
+    if len(compact) <= max_length:
+        return compact
+    return compact[: max_length - 3] + "..."
+
+
+def _create_portal_driver(
+    params: SupplyProParameters,
+    dry_run: bool,
+    cred: Optional[dict[str, str]] = None,
+    worker_id: Optional[int] = None,
+) -> Any:
+    """Instantiates `SupplyProPortalDriver`, passing per-worker credentials if supported by its constructor."""
+    sig = inspect.signature(SupplyProPortalDriver)
+    kwargs: dict[str, Any] = {"params": params, "dry_run": dry_run}
+    if cred:
+        if "username" in sig.parameters and cred.get("username"):
+            kwargs["username"] = cred["username"]
+        if "password" in sig.parameters and cred.get("password"):
+            kwargs["password"] = cred["password"]
+    if worker_id is not None and "worker_id" in sig.parameters:
+        kwargs["worker_id"] = worker_id
+    return SupplyProPortalDriver(**kwargs)
+
+
 def run_supplypro_sync(
     parameters: dict[str, Any],
     allowed_skills: Optional[list[str]] = None,
@@ -2753,6 +2938,8 @@ def run_supplypro_sync(
     posted_date: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    max_workers: Optional[int] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
     api_client: Optional[BurgessApiClient] = None,
     cost_tracker: Optional[CostTracker] = None,
 ) -> SkillExecutionResult:
@@ -2760,16 +2947,13 @@ def run_supplypro_sync(
     Entry point for the SupplyPro PortalSync skill.
 
     Supports:
-      - Marked list mode (`items`, `poNumbers`, `invoiceNumbers` in `RunParametersJson` for
-        "Reconcile Marked" — resolves all selected records and processes them sequentially in
-        a single SupplyPro browser/login session).
-      - Targeted single-order mode (when `invoice_number` or `po` is supplied via CLI or `runParameters`,
-        querying `GET /api/accounting/supplypro/pending` with `invoiceNumber`/`poNumber` to bypass
-        `FlaggedForReview` exclusion and optionally applying `user_note` accountant override context).
-      - Daily batch queue mode (fetches pending orders from `GET /api/accounting/supplypro/pending`,
-        opens a single Playwright session with automatic mid-batch session recovery, audits each
-        order with Gemini 2.5 Flash, and logs `Reconciled`, `FlaggedForReview`, or `NotFound`
-        to `POST /api/accounting/supplypro/reconcile` when `dry_run=False`).
+      - Multi-login parallel worker pool (`SUPPLYPRO_USERNAME`, `SUPPLYPRO_USERNAME_2`,
+        `SUPPLYPRO_USERNAME_3`, etc. in `.env`) pulling from a shared work queue.
+      - Automatic Playwright browser recycling every `browser_recycle_interval` (default 75)
+        orders per worker to prevent Chromium memory/frame bloat on 500+ order runs.
+      - Marked list mode (`items`, `poNumbers`, `invoiceNumbers` in `RunParametersJson`).
+      - Targeted single-order mode (`invoice_number` or `po`).
+      - Single-day or multi-day date range (`start_date`..`end_date`) batch queue mode.
     """
     unpacked_params = unpack_skill_parameters(parameters)
     if po:
@@ -2788,6 +2972,8 @@ def run_supplypro_sync(
         unpacked_params["startDate"] = str(start_date).strip()
     if end_date:
         unpacked_params["endDate"] = str(end_date).strip()
+    if max_workers is not None and int(max_workers) > 0:
+        unpacked_params["maxWorkers"] = int(max_workers)
 
     parsed_params = SupplyProParameters.model_validate(unpacked_params)
     if not dry_run and parsed_params.dry_run is True:
@@ -2841,9 +3027,6 @@ def run_supplypro_sync(
                 active_user_note=active_user_note,
             )
         elif single_order_mode:
-            # For single-invoice/PO lookups, leave extractType as None unless explicitly
-            # specified in runParameters so dbo.bspGetAccountingExtract finds the record
-            # regardless of fee sign (Revenue vs Credit).
             raw_targeted: list[dict[str, Any]] = []
             try:
                 raw_targeted = client.get_pending_supplypro_orders(
@@ -2959,130 +3142,164 @@ def run_supplypro_sync(
             extra_mappings=extra_task_mappings if isinstance(extra_task_mappings, list) else None
         )
 
-        driver = SupplyProPortalDriver(params=parsed_params, dry_run=dry_run)
-        active_cost_tracker = cost_tracker if cost_tracker is not None else CostTracker(model_name=parsed_params.model_name)
+        extra_accounts = _get_case_insensitive(
+            unpacked_params, "accounts", "credentials", "supplyProAccounts"
+        )
+        credentials = load_supplypro_credentials(
+            extra_accounts=extra_accounts if isinstance(extra_accounts, list) else None
+        )
+        num_credentials = max(1, len(credentials))
+        requested_workers = parsed_params.max_workers or num_credentials
+        effective_workers = 1 if single_order_mode else min(requested_workers, num_credentials, total_orders)
+        recycle_interval = max(10, int(parsed_params.browser_recycle_interval or 75))
+
+        active_cost_tracker = (
+            cost_tracker if cost_tracker is not None else CostTracker(model_name=parsed_params.model_name)
+        )
         telemetry = TokenTelemetry()
-        details_list: list[dict[str, Any]] = []
-        processed_count = 0
-        exception_count = 0
-        failed_count = 0
-        order_summaries: list[str] = []
+        state_lock = threading.Lock()
+        cancel_event = threading.Event()
+        results_by_idx: dict[int, tuple[str, Optional[dict[str, Any]], Optional[str]]] = {}
 
-        try:
-            driver.setup_browser()
-            driver.login()
-            progress_logger.info("Logged into SupplyPro")
+        def _is_cancelled() -> bool:
+            if cancel_event.is_set():
+                return True
+            if cancel_check is not None:
+                try:
+                    if cancel_check():
+                        cancel_event.set()
+                        return True
+                except Exception:
+                    pass
+                return False
+            if active_execution_id is not None and hasattr(client, "is_execution_cancelled"):
+                try:
+                    if client.is_execution_cancelled(active_execution_id):
+                        cancel_event.set()
+                        return True
+                except Exception:
+                    pass
+            return False
 
-            for idx, expected_record in enumerate(orders_to_process, start=1):
-                raw_po = str(expected_record.get("poNumber") or "").strip()
-                if not raw_po:
-                    continue
+        def _process_single_order(
+            worker_driver: Any,
+            idx: int,
+            expected_record: dict[str, Any],
+            worker_prefix: str = "",
+        ) -> bool:
+            """
+            Processes a single expected order record using `worker_driver`.
+            Returns True if a technical browser crash occurred (signaling the caller to recycle).
+            """
+            raw_po = str(expected_record.get("poNumber") or "").strip()
+            if not raw_po:
+                return False
 
-                invoice_num = (
-                    expected_record.get("invoiceNumber")
-                    or active_invoice_number
-                    or ""
+            invoice_num = (
+                expected_record.get("invoiceNumber")
+                or active_invoice_number
+                or ""
+            )
+            inspection_id = expected_record.get("inspectionId")
+            expected_fee = expected_record.get("fee")
+            total_fee_float = float(expected_fee) if expected_fee is not None else 0.0
+            is_reinspect = _extract_reinspect_bool(expected_record)
+            internal_inspection_type = str(expected_record.get("inspectionType") or "").strip()
+            builder_name = str(expected_record.get("builderName") or "").strip()
+            item_user_note = expected_record.get("userNote") or active_user_note
+            item_extract_type = expected_record.get("extractType") or parsed_params.extract_type
+
+            po_items = normalize_and_split_po(
+                raw_po,
+                total_fee_float,
+                builder_name=builder_name,
+            )
+            if not po_items:
+                return False
+
+            if hasattr(worker_driver, "ensure_authenticated") and callable(worker_driver.ensure_authenticated):
+                worker_driver.ensure_authenticated()
+
+            validated_children: list[dict[str, Any]] = []
+            group_exception_notes: list[str] = []
+            technical_crash_err: Optional[Exception] = None
+            last_scraped_data: dict[str, Any] = {}
+            last_audit_verdict: Optional[SupplyProAuditResult] = None
+            total_scraped_fee: float = 0.0
+            any_scraped_fee: bool = False
+
+            # Phase 1: Validate ALL child POs first (Atomic Dual-PO Validation — Rule 3.1)
+            for child_po in po_items:
+                searched_desc = (
+                    f"{child_po.primary_po}, fallback: {child_po.fallback_po}"
+                    if child_po.fallback_po
+                    else child_po.primary_po
                 )
-                inspection_id = expected_record.get("inspectionId")
-                expected_fee = expected_record.get("fee")
-                total_fee_float = float(expected_fee) if expected_fee is not None else 0.0
-                is_reinspect = _extract_reinspect_bool(expected_record)
-                internal_inspection_type = str(expected_record.get("inspectionType") or "").strip()
-                builder_name = str(expected_record.get("builderName") or "").strip()
-                item_user_note = expected_record.get("userNote") or active_user_note
-                item_extract_type = expected_record.get("extractType") or parsed_params.extract_type
-
-                po_items = normalize_and_split_po(
-                    raw_po,
-                    total_fee_float,
-                    builder_name=builder_name,
-                )
-                if not po_items:
-                    continue
-
-                # Check before navigating whether SupplyPro redirected back to login.asp
-                if hasattr(driver, "ensure_authenticated") and callable(driver.ensure_authenticated):
-                    driver.ensure_authenticated()
-
-                validated_children: list[dict[str, Any]] = []
-                group_exception_notes: list[str] = []
-                technical_crash_err: Optional[Exception] = None
-                last_scraped_data: dict[str, Any] = {}
-                last_audit_verdict: Optional[SupplyProAuditResult] = None
-                total_scraped_fee: float = 0.0
-                any_scraped_fee: bool = False
-
-                # Phase 1: Validate ALL child POs first (Atomic Dual-PO Validation — Rule 3.1)
-                for child_po in po_items:
-                    searched_desc = (
-                        f"{child_po.primary_po}, fallback: {child_po.fallback_po}"
-                        if child_po.fallback_po
-                        else child_po.primary_po
+                try:
+                    matched_po, scraped_data = _search_po_with_fallback(
+                        worker_driver,
+                        po_item=child_po,
+                        is_reinspect=is_reinspect,
+                        internal_inspection_type=internal_inspection_type,
                     )
-                    try:
-                        matched_po, scraped_data = _search_po_with_fallback(
-                            driver,
-                            po_item=child_po,
-                            is_reinspect=is_reinspect,
-                            internal_inspection_type=internal_inspection_type,
-                        )
-                        last_scraped_data = scraped_data
-                    except Exception as search_err:
-                        if _is_skipped_status_error(search_err):
-                            skip_note = str(search_err)
-                            logger.info("Skipping PO %s: %s", raw_po, skip_note)
-                            group_exception_notes.append(skip_note)
-                            break
-                        if _is_not_found_error(search_err):
-                            missing_note = f"Exception: Missing PO in SupplyPro (searched: {searched_desc})"
-                            logger.warning("PO %s missing in SupplyPro: %s", raw_po, missing_note)
-                            group_exception_notes.append(missing_note)
-                            break
-                        if _is_csr_blocked_error(search_err):
-                            csr_note = "Exception: CSR Blocked / Action Unavailable in SupplyPro"
-                            logger.warning("PO %s CSR blocked in SupplyPro: %s", raw_po, search_err)
-                            group_exception_notes.append(csr_note)
-                            break
-                        technical_crash_err = search_err
+                    last_scraped_data = scraped_data
+                except Exception as search_err:
+                    if _is_skipped_status_error(search_err):
+                        skip_note = str(search_err)
+                        logger.info("Skipping PO %s: %s", raw_po, skip_note)
+                        group_exception_notes.append(skip_note)
                         break
-
-                    already_complete = _is_scraped_order_already_complete(scraped_data)
-                    if not already_complete and _is_scraped_order_csr_blocked(scraped_data):
+                    if _is_not_found_error(search_err):
+                        missing_note = f"Exception: Missing PO in SupplyPro (searched: {searched_desc})"
+                        logger.warning("PO %s missing in SupplyPro: %s", raw_po, missing_note)
+                        group_exception_notes.append(missing_note)
+                        break
+                    if _is_csr_blocked_error(search_err):
                         csr_note = "Exception: CSR Blocked / Action Unavailable in SupplyPro"
-                        logger.warning("PO %s is CSR blocked / action unavailable on OrderDetail.asp", matched_po)
+                        logger.warning("PO %s CSR blocked in SupplyPro: %s", raw_po, search_err)
                         group_exception_notes.append(csr_note)
                         break
+                    technical_crash_err = search_err
+                    break
 
-                    scraped_amt_dec = _to_cents(
-                        scraped_data.get("amount")
-                        if scraped_data.get("amount") is not None
-                        else scraped_data.get("amountText")
-                    )
-                    supplypro_fee = float(scraped_amt_dec) if scraped_amt_dec is not None else None
-                    if supplypro_fee is not None:
-                        total_scraped_fee = round(total_scraped_fee + supplypro_fee, 2)
-                        any_scraped_fee = True
+                already_complete = _is_scraped_order_already_complete(scraped_data)
+                if not already_complete and _is_scraped_order_csr_blocked(scraped_data):
+                    csr_note = "Exception: CSR Blocked / Action Unavailable in SupplyPro"
+                    logger.warning("PO %s is CSR blocked / action unavailable on OrderDetail.asp", matched_po)
+                    group_exception_notes.append(csr_note)
+                    break
 
-                    # Rule 4.2: Deterministic Fee Comparison (full fee for single POs, split fee for dual POs)
-                    if expected_fee is not None:
-                        if supplypro_fee is None or abs(float(child_po.expected_fee) - supplypro_fee) > 0.01:
-                            sp_val = supplypro_fee if supplypro_fee is not None else 0.0
-                            fee_note = (
-                                f"Exception: Fee Discrepancy "
-                                f"(Internal: ${float(child_po.expected_fee):.2f} vs SupplyPro: ${sp_val:.2f})"
-                            )
-                            logger.warning("Fee discrepancy on PO %s: %s", matched_po, fee_note)
-                            group_exception_notes.append(fee_note)
-                            break
+                scraped_amt_dec = _to_cents(
+                    scraped_data.get("amount")
+                    if scraped_data.get("amount") is not None
+                    else scraped_data.get("amountText")
+                )
+                supplypro_fee = float(scraped_amt_dec) if scraped_amt_dec is not None else None
+                if supplypro_fee is not None:
+                    total_scraped_fee = round(total_scraped_fee + supplypro_fee, 2)
+                    any_scraped_fee = True
 
-                    # Rules 1.1–1.5 & 4.3: Reinspection Bit Rules + SQL Task Mapping + Guarded Gemini Fallback
-                    supplypro_task_name = str(scraped_data.get("taskDescription") or "").strip()
-                    child_expected_rec = dict(expected_record)
-                    child_expected_rec["poNumber"] = matched_po
-                    child_expected_rec["fee"] = child_po.expected_fee
-                    child_expected_rec["reinspect"] = is_reinspect
+                # Rule 4.2: Deterministic Fee Comparison (full fee for single POs, split fee for dual POs)
+                if expected_fee is not None:
+                    if supplypro_fee is None or abs(float(child_po.expected_fee) - supplypro_fee) > 0.01:
+                        sp_val = supplypro_fee if supplypro_fee is not None else 0.0
+                        fee_note = (
+                            f"Exception: Fee Discrepancy "
+                            f"(Internal: ${float(child_po.expected_fee):.2f} vs SupplyPro: ${sp_val:.2f})"
+                        )
+                        logger.warning("Fee discrepancy on PO %s: %s", matched_po, fee_note)
+                        group_exception_notes.append(fee_note)
+                        break
 
-                    try:
+                # Rules 1.1–1.5 & 4.3: Reinspection Bit Rules + SQL Task Mapping + Guarded Gemini Fallback
+                supplypro_task_name = str(scraped_data.get("taskDescription") or "").strip()
+                child_expected_rec = dict(expected_record)
+                child_expected_rec["poNumber"] = matched_po
+                child_expected_rec["fee"] = child_po.expected_fee
+                child_expected_rec["reinspect"] = is_reinspect
+
+                try:
+                    with state_lock:
                         task_ok, audit_verdict = validate_supplypro_task(
                             internal_inspection_type=internal_inspection_type,
                             supplypro_task_name=supplypro_task_name,
@@ -3098,303 +3315,70 @@ def run_supplypro_sync(
                             prompt_instructions=parsed_params.prompt_instructions,
                             user_note=item_user_note,
                         )
-                        last_audit_verdict = audit_verdict
-                    except Exception as audit_err:
-                        technical_crash_err = audit_err
-                        break
+                    last_audit_verdict = audit_verdict
+                except Exception as audit_err:
+                    technical_crash_err = audit_err
+                    break
 
-                    _print_reconciliation_report(
-                        po_number=matched_po,
-                        expected=child_expected_rec,
-                        scraped=scraped_data,
-                        audit_verdict=audit_verdict,
-                        telemetry=telemetry,
-                        dry_run=dry_run,
-                    )
-
-                    if not task_ok:
-                        task_note = (
-                            f"Exception: Inspection Type Mismatch "
-                            f"(Reinspect={int(bool(is_reinspect))}, Internal: '{internal_inspection_type}' vs SupplyPro: '{supplypro_task_name}')"
-                        )
-                        logger.warning("Inspection type mismatch on PO %s: %s", matched_po, task_note)
-                        group_exception_notes.append(task_note)
-                        break
-
-                    if not audit_verdict.overallMatch:
-                        disc_str = "; ".join(audit_verdict.discrepancies) or audit_verdict.auditNotes
-                        exc_note = disc_str if disc_str.startswith("Exception:") else f"Exception: {disc_str}"
-                        logger.warning("Audit mismatch on PO %s: %s", matched_po, exc_note)
-                        group_exception_notes.append(exc_note)
-                        break
-
-                    validated_children.append(
-                        {
-                            "po_item": child_po,
-                            "matched_po": matched_po,
-                            "scraped_data": scraped_data,
-                            "already_complete": already_complete,
-                            "supplypro_fee": supplypro_fee,
-                            "audit_verdict": audit_verdict,
-                        }
-                    )
-
-                # Handle technical/Playwright crash strictly as `Failed`
-                if technical_crash_err is not None:
-                    if single_order_mode:
-                        raise technical_crash_err
-                    logger.error("Technical error processing PO %s in batch: %s", raw_po, technical_crash_err)
-                    failed_count += 1
-                    err_note = f"Technical error: {type(technical_crash_err).__name__}: {technical_crash_err}"
-                    if not dry_run:
-                        try:
-                            client.log_supplypro_reconciliation({
-                                "executionId": active_execution_id,
-                                "inspectionId": inspection_id,
-                                "extractType": item_extract_type,
-                                "poNumber": raw_po,
-                                "invoiceNumber": str(invoice_num) if invoice_num else None,
-                                "status": "Failed",
-                                "expectedAmount": float(expected_fee) if expected_fee is not None else None,
-                                "scrapedAmount": total_scraped_fee if any_scraped_fee else None,
-                                "auditNotes": err_note,
-                            })
-                        except Exception as log_err:
-                            logger.error("Failed to log technical crash for PO %s: %s", raw_po, log_err)
-
-                    details_list.append({
-                        "PONumber": raw_po,
-                        "InvoiceNumber": str(invoice_num),
-                        "BuilderExpected": builder_name,
-                        "BuilderScraped": last_scraped_data.get("builder") or "",
-                        "InspectionExpected": internal_inspection_type,
-                        "TaskScraped": last_scraped_data.get("taskDescription") or "",
-                        "FeeExpected": expected_fee,
-                        "FeeScraped": total_scraped_fee if any_scraped_fee else None,
-                        "Status": "Failed",
-                        "ConfidenceScore": 0.0,
-                        "Discrepancies": [err_note],
-                        "AuditNotes": err_note,
-                        "overallMatch": False,
-                    })
-                    order_summaries.append(f"PO {raw_po}: FAILED ({technical_crash_err})")
-                    progress_logger.info(
-                        "[%d/%d] PO %s -> Failed (%s)",
-                        idx,
-                        total_orders,
-                        raw_po,
-                        err_note,
-                    )
-                    continue
-
-                # Phase 2: Atomic Completion Gate — only complete if EVERY child PO passed validation
-                if not group_exception_notes and len(validated_children) == len(po_items):
-                    portal_results: list[str] = []
-                    if not dry_run:
-                        try:
-                            for child_idx, v_child in enumerate(validated_children):
-                                if v_child["already_complete"]:
-                                    logger.info(
-                                        "Order %s is already Complete in SupplyPro — skipping",
-                                        v_child["matched_po"],
-                                    )
-                                    portal_results.append("Already Complete")
-                                    continue
-
-                                # For dual-PO splits with multiple open children, navigate back to earlier child POs before completing
-                                if len(validated_children) > 1 and child_idx < len(validated_children) - 1:
-                                    _scrape_po_with_session_recovery(
-                                        driver,
-                                        v_child["matched_po"],
-                                        is_reinspect=is_reinspect,
-                                        internal_inspection_type=internal_inspection_type,
-                                    )
-                                elif len(validated_children) > 1 and child_idx == len(validated_children) - 1:
-                                    # If an earlier child was completed, the page navigated away from the last child
-                                    if any(r == "Completed" for r in portal_results):
-                                        _scrape_po_with_session_recovery(
-                                            driver,
-                                            v_child["matched_po"],
-                                            is_reinspect=is_reinspect,
-                                            internal_inspection_type=internal_inspection_type,
-                                        )
-
-                                action_res = driver.complete_order_on_portal(
-                                    invoice_number=str(invoice_num or v_child["matched_po"])
-                                )
-                                portal_results.append(action_res)
-                        except Exception as complete_err:
-                            if _is_csr_blocked_error(complete_err):
-                                group_exception_notes.append(
-                                    "Exception: CSR Blocked / Action Unavailable in SupplyPro"
-                                )
-                            else:
-                                if single_order_mode:
-                                    raise
-                                logger.error(
-                                    "Technical error completing PO %s on SupplyPro: %s",
-                                    raw_po,
-                                    complete_err,
-                                )
-                                failed_count += 1
-                                err_note = f"Technical error: {type(complete_err).__name__}: {complete_err}"
-                                if not dry_run:
-                                    try:
-                                        client.log_supplypro_reconciliation({
-                                            "executionId": active_execution_id,
-                                            "inspectionId": inspection_id,
-                                            "extractType": item_extract_type,
-                                            "poNumber": raw_po,
-                                            "invoiceNumber": str(invoice_num) if invoice_num else None,
-                                            "status": "Failed",
-                                            "expectedAmount": float(expected_fee) if expected_fee is not None else None,
-                                            "scrapedAmount": total_scraped_fee if any_scraped_fee else None,
-                                            "auditNotes": err_note,
-                                        })
-                                    except Exception as log_err:
-                                        logger.error("Failed to log completion crash for PO %s: %s", raw_po, log_err)
-                                details_list.append({
-                                    "PONumber": raw_po,
-                                    "InvoiceNumber": str(invoice_num),
-                                    "BuilderExpected": builder_name,
-                                    "BuilderScraped": last_scraped_data.get("builder") or "",
-                                    "InspectionExpected": internal_inspection_type,
-                                    "TaskScraped": last_scraped_data.get("taskDescription") or "",
-                                    "FeeExpected": expected_fee,
-                                    "FeeScraped": total_scraped_fee if any_scraped_fee else None,
-                                    "Status": "Failed",
-                                    "ConfidenceScore": 0.0,
-                                    "Discrepancies": [err_note],
-                                    "AuditNotes": err_note,
-                                    "overallMatch": False,
-                                })
-                                order_summaries.append(f"PO {raw_po}: FAILED ({complete_err})")
-                                progress_logger.info(
-                                    "[%d/%d] PO %s -> Failed (%s)",
-                                    idx,
-                                    total_orders,
-                                    raw_po,
-                                    err_note,
-                                )
-                                continue
-                    else:
-                        for v_child in validated_children:
-                            portal_results.append(
-                                "Already Complete" if v_child["already_complete"] else "DryRun"
-                            )
-
-                # Record Exception if any validation or CSR-blocked check triggered
-                if group_exception_notes:
-                    exception_count += 1
-                    reconcile_status = "Exception"
-                    row_status = "Exception (Dry-Run)" if dry_run else "Exception"
-                    combined_exc_note = " | ".join(group_exception_notes)
-
-                    if not dry_run:
-                        try:
-                            client.log_supplypro_reconciliation({
-                                "executionId": active_execution_id,
-                                "inspectionId": inspection_id,
-                                "extractType": item_extract_type,
-                                "poNumber": raw_po,
-                                "invoiceNumber": str(invoice_num) if invoice_num else None,
-                                "status": reconcile_status,
-                                "expectedAmount": float(expected_fee) if expected_fee is not None else None,
-                                "scrapedAmount": total_scraped_fee if any_scraped_fee else None,
-                                "auditNotes": combined_exc_note,
-                            })
-                        except Exception as log_err:
-                            logger.error("Failed to log Exception status for PO %s: %s", raw_po, log_err)
-
-                    details_list.append({
-                        "PONumber": raw_po,
-                        "InvoiceNumber": str(invoice_num),
-                        "BuilderExpected": builder_name,
-                        "BuilderScraped": last_scraped_data.get("builder") or "",
-                        "InspectionExpected": internal_inspection_type,
-                        "TaskScraped": last_scraped_data.get("taskDescription") or "",
-                        "FeeExpected": expected_fee,
-                        "FeeScraped": total_scraped_fee if any_scraped_fee else None,
-                        "Status": row_status,
-                        "ConfidenceScore": 0.0,
-                        "Discrepancies": group_exception_notes,
-                        "AuditNotes": combined_exc_note,
-                        "overallMatch": False,
-                    })
-                    order_summaries.append(f"PO {raw_po}: EXCEPTION ({combined_exc_note})")
-                    progress_logger.info(
-                        "[%d/%d] PO %s -> Exception (%s)",
-                        idx,
-                        total_orders,
-                        raw_po,
-                        combined_exc_note,
-                    )
-                    continue
-
-                # All child POs validated and completed (or skipped as Already Complete)
-                processed_count += 1
-                reconcile_status = "Reconciled"
-                all_already_complete = bool(portal_results) and all(r == "Already Complete" for r in portal_results)
-                row_status = (
-                    "Already Complete"
-                    if all_already_complete
-                    else ("Reconciled (Dry-Run)" if dry_run else "Reconciled")
+                _print_reconciliation_report(
+                    po_number=matched_po,
+                    expected=child_expected_rec,
+                    scraped=scraped_data,
+                    audit_verdict=audit_verdict,
+                    telemetry=telemetry,
+                    dry_run=dry_run,
                 )
-                fee_display = (
-                    f"${total_scraped_fee:.2f}"
-                    if any_scraped_fee
-                    else (f"${float(expected_fee):.2f}" if expected_fee is not None else "N/A")
-                )
-                final_verdict = last_audit_verdict or SupplyProAuditResult(
-                    builderMatch=True,
-                    addressMatch=True,
-                    inspectionTypeMatch=True,
-                    feeMatch=True,
-                    overallMatch=True,
-                    confidenceScore=1.0,
-                    discrepancies=[],
-                    auditNotes="All checks passed.",
-                )
-                final_notes = final_verdict.auditNotes
-                if all_already_complete:
-                    if "already complete" not in (final_notes or "").lower():
-                        final_notes = f"Already Complete | {final_notes}" if final_notes else "Already Complete"
-                    order_summaries.append(
-                        f"PO {raw_po}: ALREADY COMPLETE (Invoice={invoice_num or 'N/A'}, Confidence={final_verdict.confidenceScore:.2f})"
-                    )
-                    progress_logger.info(
-                        "[%d/%d] PO %s -> Already Complete (%s)",
-                        idx,
-                        total_orders,
-                        raw_po,
-                        fee_display,
-                    )
-                else:
-                    order_summaries.append(
-                        f"PO {raw_po}: MATCH (Invoice={invoice_num or 'N/A'}, Confidence={final_verdict.confidenceScore:.2f})"
-                    )
-                    progress_logger.info(
-                        "[%d/%d] PO %s -> Reconciled (%s)",
-                        idx,
-                        total_orders,
-                        raw_po,
-                        fee_display,
-                    )
 
+                if not task_ok:
+                    task_note = (
+                        f"Exception: Inspection Type Mismatch "
+                        f"(Reinspect={int(bool(is_reinspect))}, Internal: '{internal_inspection_type}' vs SupplyPro: '{supplypro_task_name}')"
+                    )
+                    logger.warning("Inspection type mismatch on PO %s: %s", matched_po, task_note)
+                    group_exception_notes.append(task_note)
+                    break
+
+                if not audit_verdict.overallMatch:
+                    disc_str = "; ".join(audit_verdict.discrepancies) or audit_verdict.auditNotes
+                    exc_note = disc_str if disc_str.startswith("Exception:") else f"Exception: {disc_str}"
+                    logger.warning("Audit mismatch on PO %s: %s", matched_po, exc_note)
+                    group_exception_notes.append(exc_note)
+                    break
+
+                validated_children.append(
+                    {
+                        "po_item": child_po,
+                        "matched_po": matched_po,
+                        "scraped_data": scraped_data,
+                        "already_complete": already_complete,
+                        "supplypro_fee": supplypro_fee,
+                        "audit_verdict": audit_verdict,
+                    }
+                )
+
+            # Handle technical/Playwright crash strictly as `Failed`
+            if technical_crash_err is not None:
+                if single_order_mode:
+                    raise technical_crash_err
+                logger.error("Technical error processing PO %s in batch: %s", raw_po, technical_crash_err)
+                err_note = f"Technical error: {type(technical_crash_err).__name__}: {technical_crash_err}"
                 if not dry_run:
-                    client.log_supplypro_reconciliation({
-                        "executionId": active_execution_id,
-                        "inspectionId": inspection_id,
-                        "extractType": item_extract_type,
-                        "poNumber": raw_po,
-                        "invoiceNumber": str(invoice_num) if invoice_num else None,
-                        "status": reconcile_status,
-                        "expectedAmount": float(expected_fee) if expected_fee is not None else None,
-                        "scrapedAmount": total_scraped_fee if any_scraped_fee else None,
-                        "auditNotes": final_notes,
-                    })
+                    try:
+                        client.log_supplypro_reconciliation({
+                            "executionId": active_execution_id,
+                            "inspectionId": inspection_id,
+                            "extractType": item_extract_type,
+                            "poNumber": raw_po,
+                            "invoiceNumber": str(invoice_num) if invoice_num else None,
+                            "status": "Failed",
+                            "expectedAmount": float(expected_fee) if expected_fee is not None else None,
+                            "scrapedAmount": total_scraped_fee if any_scraped_fee else None,
+                            "auditNotes": err_note,
+                        })
+                    except Exception as log_err:
+                        logger.error("Failed to log technical crash for PO %s: %s", raw_po, log_err)
 
-                row_detail = {
+                fail_detail = {
                     "PONumber": raw_po,
                     "InvoiceNumber": str(invoice_num),
                     "BuilderExpected": builder_name,
@@ -3402,37 +3386,401 @@ def run_supplypro_sync(
                     "InspectionExpected": internal_inspection_type,
                     "TaskScraped": last_scraped_data.get("taskDescription") or "",
                     "FeeExpected": expected_fee,
-                    "FeeScraped": total_scraped_fee if any_scraped_fee else last_scraped_data.get("amount"),
-                    "Status": row_status,
-                    "ConfidenceScore": final_verdict.confidenceScore,
-                    "Discrepancies": final_verdict.discrepancies,
-                    "AuditNotes": final_notes,
-                    **final_verdict.model_dump(),
+                    "FeeScraped": total_scraped_fee if any_scraped_fee else None,
+                    "Status": "Failed",
+                    "ConfidenceScore": 0.0,
+                    "Discrepancies": [err_note],
+                    "AuditNotes": err_note,
+                    "overallMatch": False,
                 }
-                details_list.append(row_detail)
+                with state_lock:
+                    results_by_idx[idx] = ("Failed", fail_detail, f"PO {raw_po}: FAILED ({technical_crash_err})")
+                progress_logger.info(
+                    "%s[%d/%d] PO %s -> Failed (%s)",
+                    worker_prefix,
+                    idx,
+                    total_orders,
+                    raw_po,
+                    err_note,
+                )
+                return True
 
-            telemetry_summary = (
-                f"Tokens: {telemetry.input_tokens:,} in / {telemetry.output_tokens:,} out "
-                f"({telemetry.total_tokens:,} total) | Est. Cost: ${telemetry.estimated_cost_usd:.6f} USD"
-            )
-            summary = (
-                f"{mode_prefix}SupplyPro Reconciliation "
-                f"({processed_count} reconciled, {exception_count} exceptions, {failed_count} failed) | "
-                f"{' ; '.join(order_summaries)} | {telemetry_summary}"
-            )
-            logger.info(summary)
+            # Phase 2: Atomic Completion Gate — only complete if EVERY child PO passed validation
+            portal_results: list[str] = []
+            if not group_exception_notes and len(validated_children) == len(po_items):
+                if not dry_run:
+                    try:
+                        for child_idx, v_child in enumerate(validated_children):
+                            if v_child["already_complete"]:
+                                logger.info(
+                                    "Order %s is already Complete in SupplyPro — skipping",
+                                    v_child["matched_po"],
+                                )
+                                portal_results.append("Already Complete")
+                                continue
 
-            return SkillExecutionResult(
-                status="Completed",
-                records_processed=processed_count,
-                records_exception=exception_count,
-                records_failed=failed_count,
-                output_summary=summary,
-                details=details_list,
-                telemetry=telemetry,
+                            if len(validated_children) > 1 and child_idx < len(validated_children) - 1:
+                                _scrape_po_with_session_recovery(
+                                    worker_driver,
+                                    v_child["matched_po"],
+                                    is_reinspect=is_reinspect,
+                                    internal_inspection_type=internal_inspection_type,
+                                )
+                            elif len(validated_children) > 1 and child_idx == len(validated_children) - 1:
+                                if any(r == "Completed" for r in portal_results):
+                                    _scrape_po_with_session_recovery(
+                                        worker_driver,
+                                        v_child["matched_po"],
+                                        is_reinspect=is_reinspect,
+                                        internal_inspection_type=internal_inspection_type,
+                                    )
+
+                            action_res = worker_driver.complete_order_on_portal(
+                                invoice_number=str(invoice_num or v_child["matched_po"])
+                            )
+                            portal_results.append(action_res)
+                    except Exception as complete_err:
+                        if _is_csr_blocked_error(complete_err):
+                            group_exception_notes.append(
+                                "Exception: CSR Blocked / Action Unavailable in SupplyPro"
+                            )
+                        else:
+                            if single_order_mode:
+                                raise
+                            logger.error(
+                                "Technical error completing PO %s on SupplyPro: %s",
+                                raw_po,
+                                complete_err,
+                            )
+                            err_note = f"Technical error: {type(complete_err).__name__}: {complete_err}"
+                            if not dry_run:
+                                try:
+                                    client.log_supplypro_reconciliation({
+                                        "executionId": active_execution_id,
+                                        "inspectionId": inspection_id,
+                                        "extractType": item_extract_type,
+                                        "poNumber": raw_po,
+                                        "invoiceNumber": str(invoice_num) if invoice_num else None,
+                                        "status": "Failed",
+                                        "expectedAmount": float(expected_fee) if expected_fee is not None else None,
+                                        "scrapedAmount": total_scraped_fee if any_scraped_fee else None,
+                                        "auditNotes": err_note,
+                                    })
+                                except Exception as log_err:
+                                    logger.error("Failed to log completion crash for PO %s: %s", raw_po, log_err)
+                            fail_detail = {
+                                "PONumber": raw_po,
+                                "InvoiceNumber": str(invoice_num),
+                                "BuilderExpected": builder_name,
+                                "BuilderScraped": last_scraped_data.get("builder") or "",
+                                "InspectionExpected": internal_inspection_type,
+                                "TaskScraped": last_scraped_data.get("taskDescription") or "",
+                                "FeeExpected": expected_fee,
+                                "FeeScraped": total_scraped_fee if any_scraped_fee else None,
+                                "Status": "Failed",
+                                "ConfidenceScore": 0.0,
+                                "Discrepancies": [err_note],
+                                "AuditNotes": err_note,
+                                "overallMatch": False,
+                            }
+                            with state_lock:
+                                results_by_idx[idx] = ("Failed", fail_detail, f"PO {raw_po}: FAILED ({complete_err})")
+                            progress_logger.info(
+                                "%s[%d/%d] PO %s -> Failed (%s)",
+                                worker_prefix,
+                                idx,
+                                total_orders,
+                                raw_po,
+                                err_note,
+                            )
+                            return True
+                else:
+                    for v_child in validated_children:
+                        portal_results.append(
+                            "Already Complete" if v_child["already_complete"] else "DryRun"
+                        )
+
+            # Record Exception if any validation or CSR-blocked check triggered
+            if group_exception_notes:
+                reconcile_status = "Exception"
+                row_status = "Exception (Dry-Run)" if dry_run else "Exception"
+                combined_exc_note = " | ".join(group_exception_notes)
+
+                if not dry_run:
+                    try:
+                        client.log_supplypro_reconciliation({
+                            "executionId": active_execution_id,
+                            "inspectionId": inspection_id,
+                            "extractType": item_extract_type,
+                            "poNumber": raw_po,
+                            "invoiceNumber": str(invoice_num) if invoice_num else None,
+                            "status": reconcile_status,
+                            "expectedAmount": float(expected_fee) if expected_fee is not None else None,
+                            "scrapedAmount": total_scraped_fee if any_scraped_fee else None,
+                            "auditNotes": combined_exc_note,
+                        })
+                    except Exception as log_err:
+                        logger.error("Failed to log Exception status for PO %s: %s", raw_po, log_err)
+
+                exc_detail = {
+                    "PONumber": raw_po,
+                    "InvoiceNumber": str(invoice_num),
+                    "BuilderExpected": builder_name,
+                    "BuilderScraped": last_scraped_data.get("builder") or "",
+                    "InspectionExpected": internal_inspection_type,
+                    "TaskScraped": last_scraped_data.get("taskDescription") or "",
+                    "FeeExpected": expected_fee,
+                    "FeeScraped": total_scraped_fee if any_scraped_fee else None,
+                    "Status": row_status,
+                    "ConfidenceScore": 0.0,
+                    "Discrepancies": group_exception_notes,
+                    "AuditNotes": combined_exc_note,
+                    "overallMatch": False,
+                }
+                with state_lock:
+                    results_by_idx[idx] = ("Exception", exc_detail, f"PO {raw_po}: EXCEPTION ({combined_exc_note})")
+                progress_logger.info(
+                    "%s[%d/%d] PO %s -> Exception (%s)",
+                    worker_prefix,
+                    idx,
+                    total_orders,
+                    raw_po,
+                    combined_exc_note,
+                )
+                return False
+
+            # All child POs validated and completed (or skipped as Already Complete)
+            reconcile_status = "Reconciled"
+            all_already_complete = bool(portal_results) and all(r == "Already Complete" for r in portal_results)
+            row_status = (
+                "Already Complete"
+                if all_already_complete
+                else ("Reconciled (Dry-Run)" if dry_run else "Reconciled")
             )
-        finally:
-            driver.teardown_browser()
+            fee_display = (
+                f"${total_scraped_fee:.2f}"
+                if any_scraped_fee
+                else (f"${float(expected_fee):.2f}" if expected_fee is not None else "N/A")
+            )
+            final_verdict = last_audit_verdict or SupplyProAuditResult(
+                builderMatch=True,
+                addressMatch=True,
+                inspectionTypeMatch=True,
+                feeMatch=True,
+                overallMatch=True,
+                confidenceScore=1.0,
+                discrepancies=[],
+                auditNotes="All checks passed.",
+            )
+            final_notes = final_verdict.auditNotes
+            if all_already_complete:
+                if "already complete" not in (final_notes or "").lower():
+                    final_notes = f"Already Complete | {final_notes}" if final_notes else "Already Complete"
+                summary_line = (
+                    f"PO {raw_po}: ALREADY COMPLETE (Invoice={invoice_num or 'N/A'}, Confidence={final_verdict.confidenceScore:.2f})"
+                )
+                progress_logger.info(
+                    "%s[%d/%d] PO %s -> Already Complete (%s)",
+                    worker_prefix,
+                    idx,
+                    total_orders,
+                    raw_po,
+                    fee_display,
+                )
+            else:
+                summary_line = (
+                    f"PO {raw_po}: MATCH (Invoice={invoice_num or 'N/A'}, Confidence={final_verdict.confidenceScore:.2f})"
+                )
+                progress_logger.info(
+                    "%s[%d/%d] PO %s -> Reconciled (%s)",
+                    worker_prefix,
+                    idx,
+                    total_orders,
+                    raw_po,
+                    fee_display,
+                )
+
+            if not dry_run:
+                client.log_supplypro_reconciliation({
+                    "executionId": active_execution_id,
+                    "inspectionId": inspection_id,
+                    "extractType": item_extract_type,
+                    "poNumber": raw_po,
+                    "invoiceNumber": str(invoice_num) if invoice_num else None,
+                    "status": reconcile_status,
+                    "expectedAmount": float(expected_fee) if expected_fee is not None else None,
+                    "scrapedAmount": total_scraped_fee if any_scraped_fee else None,
+                    "auditNotes": final_notes,
+                })
+
+            row_detail = {
+                "PONumber": raw_po,
+                "InvoiceNumber": str(invoice_num),
+                "BuilderExpected": builder_name,
+                "BuilderScraped": last_scraped_data.get("builder") or "",
+                "InspectionExpected": internal_inspection_type,
+                "TaskScraped": last_scraped_data.get("taskDescription") or "",
+                "FeeExpected": expected_fee,
+                "FeeScraped": total_scraped_fee if any_scraped_fee else last_scraped_data.get("amount"),
+                "Status": row_status,
+                "ConfidenceScore": final_verdict.confidenceScore,
+                "Discrepancies": final_verdict.discrepancies,
+                "AuditNotes": final_notes,
+                **final_verdict.model_dump(),
+            }
+            with state_lock:
+                results_by_idx[idx] = ("Reconciled", row_detail, summary_line)
+            return False
+
+        if effective_workers <= 1:
+            primary_cred = credentials[0] if credentials else None
+            driver = _create_portal_driver(parsed_params, dry_run=dry_run, cred=primary_cred, worker_id=1)
+            orders_since_recycle = 0
+            try:
+                driver.setup_browser()
+                driver.login()
+                progress_logger.info("Logged into SupplyPro")
+
+                for idx, expected_record in enumerate(orders_to_process, start=1):
+                    if _is_cancelled():
+                        progress_logger.info("Execution cancellation requested — stopping worker cleanly")
+                        break
+
+                    if orders_since_recycle >= recycle_interval and hasattr(driver, "recycle_browser"):
+                        try:
+                            driver.recycle_browser()
+                            orders_since_recycle = 0
+                        except Exception as recycle_err:
+                            logger.warning("Browser recycle warning: %s", recycle_err)
+
+                    had_crash = _process_single_order(driver, idx, expected_record, worker_prefix="")
+                    orders_since_recycle += 1
+                    if had_crash and hasattr(driver, "recycle_browser"):
+                        try:
+                            driver.recycle_browser()
+                            orders_since_recycle = 0
+                        except Exception as rec_err:
+                            logger.warning("Recovery browser recycle failed: %s", rec_err)
+            finally:
+                driver.teardown_browser()
+        else:
+            progress_logger.info(
+                "Starting %d parallel SupplyPro workers across %d pending orders (recycle every %d orders/worker)",
+                effective_workers,
+                total_orders,
+                recycle_interval,
+            )
+            work_queue: queue.Queue[tuple[int, dict[str, Any]]] = queue.Queue()
+            for idx, expected_record in enumerate(orders_to_process, start=1):
+                work_queue.put((idx, expected_record))
+
+            def _worker_loop(worker_num: int, cred: dict[str, str]) -> None:
+                worker_label = f"[W{worker_num}] "
+                w_driver = _create_portal_driver(
+                    parsed_params,
+                    dry_run=dry_run,
+                    cred=cred,
+                    worker_id=worker_num,
+                )
+                orders_since_recycle = 0
+                try:
+                    w_driver.setup_browser()
+                    w_driver.login()
+                    progress_logger.info(
+                        "%sLogged into SupplyPro as %s",
+                        worker_label,
+                        cred.get("username", f"worker-{worker_num}"),
+                    )
+                    while not cancel_event.is_set():
+                        try:
+                            idx, expected_record = work_queue.get_nowait()
+                        except queue.Empty:
+                            break
+
+                        try:
+                            if _is_cancelled():
+                                progress_logger.info("%sCancellation requested — stopping worker", worker_label)
+                                break
+
+                            if orders_since_recycle >= recycle_interval and hasattr(w_driver, "recycle_browser"):
+                                try:
+                                    w_driver.recycle_browser()
+                                    orders_since_recycle = 0
+                                except Exception as recycle_err:
+                                    logger.warning("%sBrowser recycle warning: %s", worker_label, recycle_err)
+
+                            had_crash = _process_single_order(
+                                w_driver,
+                                idx,
+                                expected_record,
+                                worker_prefix=worker_label,
+                            )
+                            orders_since_recycle += 1
+                            if had_crash and hasattr(w_driver, "recycle_browser"):
+                                try:
+                                    w_driver.recycle_browser()
+                                    orders_since_recycle = 0
+                                except Exception as rec_err:
+                                    logger.warning("%sRecovery browser recycle failed: %s", worker_label, rec_err)
+                        finally:
+                            work_queue.task_done()
+                finally:
+                    w_driver.teardown_browser()
+
+            with ThreadPoolExecutor(max_workers=effective_workers) as pool:
+                futures = [
+                    pool.submit(_worker_loop, w_idx + 1, credentials[w_idx])
+                    for w_idx in range(effective_workers)
+                ]
+                for fut in as_completed(futures):
+                    fut.result()
+
+        # Assemble ordered results
+        details_list: list[dict[str, Any]] = []
+        order_summaries: list[str] = []
+        processed_count = 0
+        exception_count = 0
+        failed_count = 0
+
+        for idx in sorted(results_by_idx.keys()):
+            outcome, detail_row, summary_str = results_by_idx[idx]
+            if outcome == "Reconciled":
+                processed_count += 1
+            elif outcome == "Exception":
+                exception_count += 1
+            elif outcome == "Failed":
+                failed_count += 1
+            if detail_row is not None:
+                details_list.append(detail_row)
+            if summary_str:
+                order_summaries.append(summary_str)
+
+        was_cancelled = cancel_event.is_set()
+        final_status = "Cancelled" if was_cancelled else "Completed"
+        telemetry_summary = (
+            f"Tokens: {telemetry.input_tokens:,} in / {telemetry.output_tokens:,} out "
+            f"({telemetry.total_tokens:,} total) | Est. Cost: ${telemetry.estimated_cost_usd:.6f} USD"
+        )
+        summary = _format_bounded_output_summary(
+            mode_prefix=mode_prefix,
+            processed_count=processed_count,
+            exception_count=exception_count,
+            failed_count=failed_count,
+            order_summaries=order_summaries,
+            telemetry_summary=telemetry_summary,
+            cancelled=was_cancelled,
+        )
+        logger.info(summary)
+
+        return SkillExecutionResult(
+            status=final_status,
+            records_processed=processed_count,
+            records_exception=exception_count,
+            records_failed=failed_count,
+            output_summary=summary,
+            details=details_list,
+            telemetry=telemetry,
+        )
     finally:
         if owns_api_client:
             client.close()

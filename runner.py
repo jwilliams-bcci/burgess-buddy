@@ -63,12 +63,17 @@ class BufferedExecutionLogHandler(logging.Handler):
         self._buffer: list[str] = []
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._cancelled_event = threading.Event()
         self._worker = threading.Thread(
             target=self._flush_loop,
             name=f"exec-log-streamer-{self.execution_id}",
             daemon=True,
         )
         self._worker.start()
+
+    def is_cancelled(self) -> bool:
+        """Returns True if a log flush response indicated the execution was cancelled."""
+        return self._cancelled_event.is_set()
 
     @staticmethod
     def _sanitize_milestone(raw_msg: str) -> str:
@@ -103,7 +108,9 @@ class BufferedExecutionLogHandler(logging.Handler):
             chunk = "\n".join(self._buffer) + "\n"
             self._buffer.clear()
         try:
-            self.api_client.append_execution_log(self.execution_id, chunk)
+            res = self.api_client.append_execution_log(self.execution_id, chunk)
+            if res is True:
+                self._cancelled_event.set()
         except Exception:
             pass
 
@@ -358,14 +365,16 @@ def _invoke_skill_handler(
     posted_date: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    max_workers: Optional[int] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
     api_client: Optional[BurgessApiClient] = None,
     cost_tracker: Optional[CostTracker] = None,
 ) -> SkillExecutionResult:
     """
     Invokes the resolved skill handler, passing optional context arguments
     (`po`, `invoice_number`, `user_note`, `prompt_instructions`, `execution_id`,
-    `posted_date`, `start_date`, `end_date`, `api_client`, `cost_tracker`) when accepted
-    by the handler's function signature.
+    `posted_date`, `start_date`, `end_date`, `max_workers`, `cancel_check`,
+    `api_client`, `cost_tracker`) when accepted by the handler's function signature.
     """
     sig = inspect.signature(handler)
     kwargs: dict[str, Any] = {}
@@ -378,6 +387,8 @@ def _invoke_skill_handler(
         "posted_date": posted_date,
         "start_date": start_date,
         "end_date": end_date,
+        "max_workers": max_workers,
+        "cancel_check": cancel_check,
         "api_client": api_client,
         "cost_tracker": cost_tracker,
     }
@@ -424,6 +435,7 @@ def execute_job(
     posted_date: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    max_workers: Optional[int] = None,
     execution_id: Optional[int] = None,
     invoice_number: Optional[str] = None,
     user_note: Optional[str] = None,
@@ -648,6 +660,8 @@ def execute_job(
                 posted_date=resolved_posted_date,
                 start_date=resolved_start_date,
                 end_date=resolved_end_date,
+                max_workers=max_workers,
+                cancel_check=log_streamer.is_cancelled if log_streamer is not None else None,
                 api_client=client,
                 cost_tracker=cost_tracker,
             )
@@ -852,6 +866,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional inclusive end date (YYYY-MM-DD) for a multi-day date range reconciliation batch.",
     )
     parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Optional max parallel SupplyPro workers (defaults to number of configured SupplyPro accounts in .env).",
+    )
+    parser.add_argument(
         "--user-id",
         type=int,
         default=default_user_id,
@@ -884,6 +904,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         posted_date=args.posted_date,
         start_date=args.start_date,
         end_date=args.end_date,
+        max_workers=args.workers,
         execution_id=args.execution_id,
         invoice_number=args.invoice,
         user_note=args.user_note,
