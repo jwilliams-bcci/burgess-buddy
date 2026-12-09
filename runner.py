@@ -471,11 +471,15 @@ def execute_job(
             raw_trigger = _get_field(execution_record, "triggerType", "TriggerType", "trigger_type")
             if raw_trigger and str(raw_trigger).strip().lower() == "scheduled":
                 trigger_type = "Scheduled"
+            safe_log_params = {
+                k: ("***" if "password" in str(k).lower() else v)
+                for k, v in run_params.items()
+            }
             logger.info(
                 "Attached to existing executionId=%s (triggerType=%s, runParameters=%s)",
                 active_execution_id,
                 trigger_type,
-                run_params,
+                safe_log_params,
             )
         else:
             active_execution_id = client.trigger_run(job_id=job_id, user_id=user_id)
@@ -598,6 +602,29 @@ def execute_job(
                     list_val = _get_field(run_params, *list_key)
                     if list_val:
                         parameters[target_key] = list_val
+                personal_u = _clean_optional_str(
+                    _get_field(
+                        run_params,
+                        "supplyProUsername",
+                        "supplypro_username",
+                        "SupplyProUsername",
+                        "personalUsername",
+                        "personal_username",
+                    )
+                )
+                personal_p = _clean_optional_str(
+                    _get_field(
+                        run_params,
+                        "supplyProPassword",
+                        "supplypro_password",
+                        "SupplyProPassword",
+                        "personalPassword",
+                        "personal_password",
+                    )
+                )
+                if personal_u and personal_p:
+                    parameters["supplyProUsername"] = personal_u
+                    parameters["supplyProPassword"] = personal_p
             if resolved_po_number:
                 parameters["po"] = resolved_po_number
                 parameters["poNumber"] = resolved_po_number

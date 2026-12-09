@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import random
 import re
 import threading
 from typing import Any, Callable, Optional
@@ -390,6 +391,64 @@ def unpack_skill_parameters(raw_parameters: Any) -> dict[str, Any]:
     if recycle_val is not None and str(recycle_val).strip().isdigit():
         merged["browserRecycleInterval"] = max(10, int(str(recycle_val).strip()))
 
+    personal_user_val = _get_case_insensitive(
+        merged,
+        "supplyProUsername",
+        "supplypro_username",
+        "SupplyProUsername",
+        "personalUsername",
+        "personal_username",
+    )
+    if personal_user_val is not None and str(personal_user_val).strip():
+        merged["supplyProUsername"] = str(personal_user_val).strip()
+
+    personal_pass_val = _get_case_insensitive(
+        merged,
+        "supplyProPassword",
+        "supplypro_password",
+        "SupplyProPassword",
+        "personalPassword",
+        "personal_password",
+    )
+    if personal_pass_val is not None and str(personal_pass_val).strip():
+        merged["supplyProPassword"] = str(personal_pass_val).strip()
+
+    stagger_min_val = _get_case_insensitive(
+        merged, "workerStaggerMinSeconds", "worker_stagger_min_seconds", "staggerMinSeconds"
+    )
+    if stagger_min_val is not None:
+        try:
+            merged["workerStaggerMinSeconds"] = max(0.0, float(stagger_min_val))
+        except (TypeError, ValueError):
+            pass
+
+    stagger_max_val = _get_case_insensitive(
+        merged, "workerStaggerMaxSeconds", "worker_stagger_max_seconds", "staggerMaxSeconds"
+    )
+    if stagger_max_val is not None:
+        try:
+            merged["workerStaggerMaxSeconds"] = max(0.0, float(stagger_max_val))
+        except (TypeError, ValueError):
+            pass
+
+    delay_min_val = _get_case_insensitive(
+        merged, "humanDelayMinSeconds", "human_delay_min_seconds"
+    )
+    if delay_min_val is not None:
+        try:
+            merged["humanDelayMinSeconds"] = max(0.0, float(delay_min_val))
+        except (TypeError, ValueError):
+            pass
+
+    delay_max_val = _get_case_insensitive(
+        merged, "humanDelayMaxSeconds", "human_delay_max_seconds"
+    )
+    if delay_max_val is not None:
+        try:
+            merged["humanDelayMaxSeconds"] = max(0.0, float(delay_max_val))
+        except (TypeError, ValueError):
+            pass
+
     return merged
 
 
@@ -404,6 +463,24 @@ class SupplyProParameters(BaseModel):
     batch_limit: Optional[int] = Field(default=None, alias="batchLimit")
     max_workers: Optional[int] = Field(default=None, alias="maxWorkers")
     browser_recycle_interval: int = Field(default=75, alias="browserRecycleInterval")
+    supplypro_username: Optional[str] = Field(default=None, alias="supplyProUsername")
+    supplypro_password: Optional[str] = Field(default=None, alias="supplyProPassword")
+    worker_stagger_min_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("WORKER_STAGGER_MIN_SECONDS", "300") or 300.0),
+        alias="workerStaggerMinSeconds",
+    )
+    worker_stagger_max_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("WORKER_STAGGER_MAX_SECONDS", "600") or 600.0),
+        alias="workerStaggerMaxSeconds",
+    )
+    human_delay_min_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("HUMAN_DELAY_MIN_SECONDS", "1.5") or 1.5),
+        alias="humanDelayMinSeconds",
+    )
+    human_delay_max_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("HUMAN_DELAY_MAX_SECONDS", "4.0") or 4.0),
+        alias="humanDelayMaxSeconds",
+    )
     posted_date: Optional[str] = Field(default=None, alias="postedDate")
     start_date: Optional[str] = Field(default=None, alias="startDate")
     end_date: Optional[str] = Field(default=None, alias="endDate")
@@ -1123,11 +1200,17 @@ def match_sql_task_mapping(
 
 def load_supplypro_credentials(
     extra_accounts: Optional[list[dict[str, Any]]] = None,
+    personal_username: Optional[str] = None,
+    personal_password: Optional[str] = None,
 ) -> list[dict[str, str]]:
     """
-    Loads all configured SupplyPro login credentials from `.env` (and optional `extra_accounts`),
-    deduplicating by username (case-insensitive) so parallel workers never collide on the same
-    SupplyPro user session (`force_signon`).
+    Loads SupplyPro login credentials.
+    - When `personal_username` and `personal_password` are provided (ad-hoc personal login from
+      the Portal UI), returns ONLY that user's personal credential so ad-hoc runs execute under
+      their personal SupplyPro account.
+    - Otherwise loads all configured SupplyPro login credentials from `.env` (and optional
+      `extra_accounts`), deduplicating by username (case-insensitive) so parallel workers never
+      collide on the same SupplyPro user session (`force_signon`).
 
     Supported `.env` formats:
       1. Primary account: `SUPPLYPRO_USERNAME` + `SUPPLYPRO_PASSWORD`
@@ -1136,6 +1219,12 @@ def load_supplypro_credentials(
       3. `SUPPLYPRO_ACCOUNTS`: comma- or semicolon-separated `username:password` pairs
       4. `SUPPLYPRO_CREDENTIALS_JSON`: JSON array of `{"username": "...", "password": "..."}`
     """
+    if personal_username and personal_password:
+        clean_u = str(personal_username).strip()
+        clean_p = str(personal_password).strip()
+        if clean_u and clean_p:
+            return [{"username": clean_u, "password": clean_p, "isPersonal": "true"}]
+
     credentials: list[dict[str, str]] = []
     seen_users: set[str] = set()
 
@@ -1442,9 +1531,16 @@ class SupplyProPortalDriver:
 
     def ensure_authenticated(self) -> bool:
         """
-        Verifies the SupplyPro session is still active; if redirected to login.asp,
-        automatically re-authenticates and returns True if a re-login was performed.
+        Verifies the SupplyPro session is still active; if the browser page was torn down
+        or redirected to login.asp, automatically re-initializes / re-authenticates and
+        returns True if a re-login was performed.
         """
+        if not self._page:
+            logger.warning("Playwright page is not active for %r; re-initializing browser and logging in...", self.username)
+            self.setup_browser()
+            self.login()
+            progress_logger.info("Re-initialized browser session for %s", self.username)
+            return True
         if self.is_session_expired():
             logger.warning("SupplyPro session timeout/redirect detected; re-authenticating...")
             self.login()
@@ -3145,13 +3241,32 @@ def run_supplypro_sync(
         extra_accounts = _get_case_insensitive(
             unpacked_params, "accounts", "credentials", "supplyProAccounts"
         )
-        credentials = load_supplypro_credentials(
-            extra_accounts=extra_accounts if isinstance(extra_accounts, list) else None
+        using_personal_creds = bool(
+            parsed_params.supplypro_username and parsed_params.supplypro_password
         )
+        credentials = load_supplypro_credentials(
+            extra_accounts=extra_accounts if isinstance(extra_accounts, list) else None,
+            personal_username=parsed_params.supplypro_username,
+            personal_password=parsed_params.supplypro_password,
+        )
+        if using_personal_creds:
+            progress_logger.info(
+                "Using personal SupplyPro login (%s) for ad-hoc reconciliation",
+                parsed_params.supplypro_username,
+            )
+
         num_credentials = max(1, len(credentials))
         requested_workers = parsed_params.max_workers or num_credentials
-        effective_workers = 1 if single_order_mode else min(requested_workers, num_credentials, total_orders)
+        effective_workers = (
+            1
+            if (single_order_mode or using_personal_creds)
+            else min(requested_workers, num_credentials, total_orders)
+        )
         recycle_interval = max(10, int(parsed_params.browser_recycle_interval or 75))
+        stagger_min = max(0.0, float(parsed_params.worker_stagger_min_seconds))
+        stagger_max = max(stagger_min, float(parsed_params.worker_stagger_max_seconds))
+        delay_min = max(0.0, float(parsed_params.human_delay_min_seconds))
+        delay_max = max(delay_min, float(parsed_params.human_delay_max_seconds))
 
         active_cost_tracker = (
             cost_tracker if cost_tracker is not None else CostTracker(model_name=parsed_params.model_name)
@@ -3665,17 +3780,63 @@ def run_supplypro_sync(
                 driver.teardown_browser()
         else:
             progress_logger.info(
-                "Starting %d parallel SupplyPro workers across %d pending orders (recycle every %d orders/worker)",
+                "Starting %d parallel SupplyPro workers across %d pending orders (stagger=%.0f-%.0fs/worker, recycle=%d orders/worker)",
                 effective_workers,
                 total_orders,
+                stagger_min,
+                stagger_max,
                 recycle_interval,
             )
             work_queue: queue.Queue[tuple[int, dict[str, Any]]] = queue.Queue()
             for idx, expected_record in enumerate(orders_to_process, start=1):
                 work_queue.put((idx, expected_record))
 
+            # Precompute cumulative human-like login stagger per worker (Worker 1 = 0s, Worker 2 = +5-10m, Worker 3 = +10-20m, etc.)
+            worker_stagger_delays: dict[int, float] = {1: 0.0}
+            cumulative_delay = 0.0
+            for w_num in range(2, effective_workers + 1):
+                if stagger_max > 0:
+                    cumulative_delay += random.uniform(stagger_min, stagger_max)
+                worker_stagger_delays[w_num] = cumulative_delay
+
+            def _wait_interruptible(seconds: float) -> bool:
+                """
+                Waits up to `seconds`, waking immediately if `cancel_event` is set or `work_queue` is empty.
+                Returns False if cancelled or queue is already drained, True if ready to proceed.
+                """
+                if seconds <= 0:
+                    return not cancel_event.is_set() and not work_queue.empty()
+                remaining = seconds
+                step = 2.0
+                while remaining > 0:
+                    if _is_cancelled() or work_queue.empty():
+                        return False
+                    wait_slice = min(step, remaining)
+                    if cancel_event.wait(timeout=wait_slice):
+                        return False
+                    remaining -= wait_slice
+                return not _is_cancelled() and not work_queue.empty()
+
             def _worker_loop(worker_num: int, cred: dict[str, str]) -> None:
                 worker_label = f"[W{worker_num}] "
+                acct_user = cred.get("username", f"worker-{worker_num}")
+                initial_delay = worker_stagger_delays.get(worker_num, 0.0)
+                if initial_delay > 0:
+                    progress_logger.info(
+                        "%sStaggering initial SupplyPro login for %s by %.1f min (%.0fs)...",
+                        worker_label,
+                        acct_user,
+                        initial_delay / 60.0,
+                        initial_delay,
+                    )
+                    if not _wait_interruptible(initial_delay):
+                        logger.info(
+                            "%sSkipping login for %s (queue already finished or job cancelled during stagger wait).",
+                            worker_label,
+                            acct_user,
+                        )
+                        return
+
                 w_driver = _create_portal_driver(
                     parsed_params,
                     dry_run=dry_run,
@@ -3684,12 +3845,39 @@ def run_supplypro_sync(
                 )
                 orders_since_recycle = 0
                 try:
-                    w_driver.setup_browser()
-                    w_driver.login()
+                    try:
+                        w_driver.setup_browser()
+                        w_driver.login()
+                    except Exception as first_login_err:
+                        logger.warning(
+                            "%sInitial SupplyPro login failed for %s (%s); retrying once...",
+                            worker_label,
+                            acct_user,
+                            first_login_err,
+                        )
+                        try:
+                            w_driver.teardown_browser()
+                            w_driver.setup_browser()
+                            w_driver.login()
+                        except Exception as second_login_err:
+                            logger.error(
+                                "%sSupplyPro login failed for %s: %s — worker exiting so remaining workers can continue.",
+                                worker_label,
+                                acct_user,
+                                second_login_err,
+                            )
+                            progress_logger.info(
+                                "%sLogin failed for %s (%s) — continuing with remaining workers",
+                                worker_label,
+                                acct_user,
+                                second_login_err,
+                            )
+                            return
+
                     progress_logger.info(
                         "%sLogged into SupplyPro as %s",
                         worker_label,
-                        cred.get("username", f"worker-{worker_num}"),
+                        acct_user,
                     )
                     while not cancel_event.is_set():
                         try:
@@ -3701,6 +3889,11 @@ def run_supplypro_sync(
                             if _is_cancelled():
                                 progress_logger.info("%sCancellation requested — stopping worker", worker_label)
                                 break
+
+                            if orders_since_recycle > 0 and delay_max > 0:
+                                jitter = random.uniform(delay_min, delay_max)
+                                if cancel_event.wait(timeout=jitter):
+                                    break
 
                             if orders_since_recycle >= recycle_interval and hasattr(w_driver, "recycle_browser"):
                                 try:
@@ -3733,7 +3926,10 @@ def run_supplypro_sync(
                     for w_idx in range(effective_workers)
                 ]
                 for fut in as_completed(futures):
-                    fut.result()
+                    try:
+                        fut.result()
+                    except Exception as worker_err:
+                        logger.error("Worker thread exited with error: %s", worker_err)
 
         # Assemble ordered results
         details_list: list[dict[str, Any]] = []
