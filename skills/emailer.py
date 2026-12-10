@@ -157,6 +157,14 @@ def send_reconciliation_report(
     smtp_port = int(smtp_port_raw) if smtp_port_raw.isdigit() else 587
     smtp_username = os.getenv("SMTP_USERNAME", "").strip()
     smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
+    smtp_from_email = (
+        str(
+            email_params.get("fromEmail")
+            or email_params.get("from_email")
+            or os.getenv("SMTP_FROM_EMAIL", "")
+        ).strip()
+        or smtp_username
+    )
 
     recipient_email = str(
         email_params.get("recipientEmail")
@@ -214,7 +222,7 @@ def send_reconciliation_report(
         print(f"📧 EMAILER SKILL PREVIEW (Skipped live SMTP send: {reason})")
         print(divider)
         print(f"   • To         : {recipient_email or '(not configured - set REPORT_RECIPIENT_EMAIL or recipientEmail)'}")
-        print(f"   • From       : {smtp_username or 'buddy@burgess-inc.com (stub)'}")
+        print(f"   • From       : {smtp_from_email or 'buddy@burgess-inc.com (stub)'}")
         print(f"   • SMTP Server: {smtp_host}:{smtp_port}")
         print(f"   • Subject    : {subject}")
         if attach_csv:
@@ -264,7 +272,7 @@ def send_reconciliation_report(
 
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = smtp_username
+    msg["From"] = smtp_from_email
     msg["To"] = recipient_email
     msg.set_content(body_text)
 
