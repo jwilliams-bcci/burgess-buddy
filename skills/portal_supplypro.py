@@ -64,9 +64,9 @@ class SupplyProOrderSkippedStatusError(RuntimeError):
             f"Exception: Skipped PO {po_number} in SupplyPro — Order Status is '{order_status}' (only 'O: Accepted' or 'O: Complete' is reconciled)"
         )
 
-# Gemini 2.5 Flash standard pricing (USD per 1M tokens)
-GEMINI_25_FLASH_INPUT_COST_PER_1M = 0.30
-GEMINI_25_FLASH_OUTPUT_COST_PER_1M = 2.50
+# Gemini Flash standard pricing (USD per 1M tokens)
+GEMINI_25_FLASH_INPUT_COST_PER_1M = 0.75
+GEMINI_25_FLASH_OUTPUT_COST_PER_1M = 3.75
 
 
 def _default_headless() -> bool:

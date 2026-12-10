@@ -185,13 +185,47 @@ def send_reconciliation_report(
     subject = f"{mode_tag}Burgess Buddy Reconciliation Report - {title_label} ({date_str})"
 
     total_orders = len(results)
-    matched_orders = sum(1 for r in results if r.get("overallMatch") is True)
-    mismatched_orders = total_orders - matched_orders
+    newly_completed_orders = 0
+    already_complete_orders = 0
+    exception_orders = 0
+    failed_orders = 0
 
-    input_tokens = int(telem.get("input_tokens", 0))
-    output_tokens = int(telem.get("output_tokens", 0))
-    total_tokens = int(telem.get("total_tokens", input_tokens + output_tokens))
-    estimated_cost = float(telem.get("estimated_cost_usd", 0.0))
+    exc_missing_po = 0
+    exc_skipped_status = 0
+    exc_fee_discrepancy = 0
+    exc_task_mismatch = 0
+    exc_csr_blocked = 0
+    exc_other = 0
+
+    for r in results:
+        raw_status = str(r.get("Status") or r.get("status") or "").strip()
+        status_lower = raw_status.lower()
+        notes_lower = str(r.get("AuditNotes") or r.get("auditNotes") or "").lower()
+
+        if "already complete" in status_lower or (
+            status_lower.startswith("reconciled") and notes_lower.startswith("already complete")
+        ):
+            already_complete_orders += 1
+        elif status_lower.startswith("reconciled") or (not raw_status and r.get("overallMatch") is True):
+            newly_completed_orders += 1
+        elif status_lower.startswith("failed"):
+            failed_orders += 1
+        else:
+            exception_orders += 1
+            if "missing po" in notes_lower or "not found" in notes_lower:
+                exc_missing_po += 1
+            elif "skipped po" in notes_lower or "order status is" in notes_lower:
+                exc_skipped_status += 1
+            elif "fee discrepancy" in notes_lower:
+                exc_fee_discrepancy += 1
+            elif "inspection type mismatch" in notes_lower:
+                exc_task_mismatch += 1
+            elif "csr blocked" in notes_lower or "action unavailable" in notes_lower:
+                exc_csr_blocked += 1
+            else:
+                exc_other += 1
+
+    reconciled_total = newly_completed_orders + already_complete_orders
 
     attachment_note = (
         f"Please see the attached CSV report ({filename}) for full order-level details.\n"
@@ -199,19 +233,42 @@ def send_reconciliation_report(
         else "CSV attachment was disabled via job configuration (attachCsv=False).\n"
     )
 
+    exception_breakdown_lines: list[str] = []
+    if exception_orders > 0:
+        if exc_skipped_status > 0:
+            exception_breakdown_lines.append(f"  - Skipped Status (Not Accepted/Complete) : {exc_skipped_status}")
+        if exc_missing_po > 0:
+            exception_breakdown_lines.append(f"  - Missing PO in SupplyPro                : {exc_missing_po}")
+        if exc_fee_discrepancy > 0:
+            exception_breakdown_lines.append(f"  - Fee Discrepancy                        : {exc_fee_discrepancy}")
+        if exc_task_mismatch > 0:
+            exception_breakdown_lines.append(f"  - Inspection Type Mismatch               : {exc_task_mismatch}")
+        if exc_csr_blocked > 0:
+            exception_breakdown_lines.append(f"  - CSR Blocked / Action Unavailable       : {exc_csr_blocked}")
+        if exc_other > 0:
+            exception_breakdown_lines.append(f"  - Other Discrepancies                    : {exc_other}")
+
+    exception_breakdown_block = (
+        "\n".join(exception_breakdown_lines) + "\n"
+        if exception_breakdown_lines
+        else ""
+    )
+
     body_text = (
         f"Burgess Buddy Automated Reconciliation Summary\n"
         f"==============================================\n"
-        f"Job             : {title_label}\n"
-        f"Date            : {date_str}\n"
-        f"Execution Mode  : {'DRY-RUN (Simulation)' if dry_run else 'LIVE'}\n"
-        f"Orders Audited  : {total_orders} (Reconciled: {matched_orders}, FlaggedForReview: {mismatched_orders})\n\n"
-        f"Gemini 2.5 Flash Telemetry & Cost\n"
-        f"---------------------------------\n"
-        f"Input Tokens    : {input_tokens:,} ($0.30 / 1M)\n"
-        f"Output Tokens   : {output_tokens:,} ($2.50 / 1M)\n"
-        f"Total Tokens    : {total_tokens:,}\n"
-        f"Estimated Cost  : ${estimated_cost:.6f} USD\n\n"
+        f"Job                        : {title_label}\n"
+        f"Date                       : {date_str}\n"
+        f"Execution Mode             : {'DRY-RUN (Simulation)' if dry_run else 'LIVE'}\n\n"
+        f"Invoice Reconciliation Breakdown\n"
+        f"--------------------------------\n"
+        f"Total Invoices Evaluated   : {total_orders}\n"
+        f"Reconciled (Total)         : {reconciled_total}\n"
+        f"  - Newly Completed        : {newly_completed_orders}\n"
+        f"  - Already Complete       : {already_complete_orders}\n"
+        f"Exceptions (Review Queue)  : {exception_orders}\n"
+        f"{exception_breakdown_block}"
+        f"Failed (Technical Errors)  : {failed_orders}\n\n"
         f"{attachment_note}"
     )
 
@@ -229,7 +286,11 @@ def send_reconciliation_report(
             print(f"   • Attachment : {filename} ({len(csv_content.encode('utf-8'))} bytes in-memory)")
         else:
             print("   • Attachment : Disabled (attachCsv=False)")
-        print(f"   • Telemetry  : {input_tokens:,} in / {output_tokens:,} out ({total_tokens:,} total) | Est. Cost: ${estimated_cost:.6f} USD")
+        print(
+            f"   • Summary    : {total_orders} total "
+            f"({reconciled_total} reconciled [{newly_completed_orders} completed, {already_complete_orders} already complete], "
+            f"{exception_orders} exceptions, {failed_orders} failed)"
+        )
         if attach_csv:
             print("\n📊 In-Memory CSV Attachment Preview:")
             print("-" * 80)

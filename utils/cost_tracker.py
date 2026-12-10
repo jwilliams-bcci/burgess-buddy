@@ -4,15 +4,10 @@ Token usage and USD cost tracker for Gemini API calls in Burgess Buddy.
 
 from typing import Any, Optional
 
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 
 # Per-1M-token pricing in USD
 MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
-    "gemini-3.5-flash-lite": {
-        "input": 0.30,
-        "cached_input": 0.03,
-        "output": 2.50,
-    },
     "gemini-3.8-flash": {
         "input": 0.75,
         "cached_input": 0.075,
@@ -22,6 +17,16 @@ MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
         "input": 0.75,
         "cached_input": 0.075,
         "output": 3.75,
+    },
+    "gemini-3.5-flash": {
+        "input": 0.75,
+        "cached_input": 0.075,
+        "output": 3.75,
+    },
+    "gemini-3.5-flash-lite": {
+        "input": 0.30,
+        "cached_input": 0.03,
+        "output": 2.50,
     },
     "gemini-4-hydrogen": {
         "input": 1.50,
