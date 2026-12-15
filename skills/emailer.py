@@ -9,6 +9,7 @@ from email.message import EmailMessage
 import io
 import logging
 import os
+import re
 import smtplib
 from typing import Any, Optional
 
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 CSV_COLUMNS = [
     "PONumber",
     "InvoiceNumber",
+    "PropertyAddress",
     "BuilderExpected",
     "BuilderScraped",
     "InspectionExpected",
@@ -102,6 +104,14 @@ def _normalize_row(item: dict[str, Any]) -> dict[str, str]:
     return {
         "PONumber": str(item.get("PONumber") or item.get("poNumber") or ""),
         "InvoiceNumber": str(item.get("InvoiceNumber") or item.get("invoiceNumber") or ""),
+        "PropertyAddress": str(
+            item.get("PropertyAddress")
+            or item.get("propertyAddress")
+            or item.get("AddressExpected")
+            or item.get("addressExpected")
+            or item.get("address")
+            or ""
+        ),
         "BuilderExpected": str(item.get("BuilderExpected") or item.get("builderExpected") or ""),
         "BuilderScraped": str(item.get("BuilderScraped") or item.get("builderScraped") or item.get("builder") or ""),
         "InspectionExpected": str(item.get("InspectionExpected") or item.get("inspectionExpected") or ""),
@@ -166,12 +176,22 @@ def send_reconciliation_report(
         or smtp_username
     )
 
-    recipient_email = str(
-        email_params.get("recipientEmail")
+    run_params = (
+        parameters.get("runParameters")
+        if isinstance(parameters, dict) and isinstance(parameters.get("runParameters"), dict)
+        else {}
+    )
+    raw_recipient = str(
+        run_params.get("recipientEmail")
+        or run_params.get("recipient_email")
+        or os.getenv("REPORT_RECIPIENT_EMAIL", "").strip()
+        or email_params.get("recipientEmail")
         or email_params.get("recipient_email")
         or email_params.get("email")
-        or os.getenv("REPORT_RECIPIENT_EMAIL", "")
+        or ""
     ).strip()
+    recipient_list = [addr.strip() for addr in re.split(r"[,;]+", raw_recipient) if addr.strip()]
+    recipient_email = ", ".join(recipient_list)
 
     attach_csv = _parse_bool(
         email_params.get("attachCsv") if "attachCsv" in email_params else email_params.get("attach_csv"),

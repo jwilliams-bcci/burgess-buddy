@@ -3321,6 +3321,7 @@ def run_supplypro_sync(
             is_reinspect = _extract_reinspect_bool(expected_record)
             internal_inspection_type = str(expected_record.get("inspectionType") or "").strip()
             builder_name = str(expected_record.get("builderName") or "").strip()
+            property_address = str(expected_record.get("propertyAddress") or "").strip()
             item_user_note = expected_record.get("userNote") or active_user_note
             item_extract_type = expected_record.get("extractType") or parsed_params.extract_type
 
@@ -3496,6 +3497,7 @@ def run_supplypro_sync(
                 fail_detail = {
                     "PONumber": raw_po,
                     "InvoiceNumber": str(invoice_num),
+                    "PropertyAddress": property_address or (last_scraped_data.get("address") or ""),
                     "BuilderExpected": builder_name,
                     "BuilderScraped": last_scraped_data.get("builder") or "",
                     "InspectionExpected": internal_inspection_type,
@@ -3586,6 +3588,7 @@ def run_supplypro_sync(
                             fail_detail = {
                                 "PONumber": raw_po,
                                 "InvoiceNumber": str(invoice_num),
+                                "PropertyAddress": property_address or (last_scraped_data.get("address") or ""),
                                 "BuilderExpected": builder_name,
                                 "BuilderScraped": last_scraped_data.get("builder") or "",
                                 "InspectionExpected": internal_inspection_type,
@@ -3640,6 +3643,7 @@ def run_supplypro_sync(
                 exc_detail = {
                     "PONumber": raw_po,
                     "InvoiceNumber": str(invoice_num),
+                    "PropertyAddress": property_address or (last_scraped_data.get("address") or ""),
                     "BuilderExpected": builder_name,
                     "BuilderScraped": last_scraped_data.get("builder") or "",
                     "InspectionExpected": internal_inspection_type,
@@ -3731,6 +3735,7 @@ def run_supplypro_sync(
             row_detail = {
                 "PONumber": raw_po,
                 "InvoiceNumber": str(invoice_num),
+                "PropertyAddress": property_address or (last_scraped_data.get("address") or ""),
                 "BuilderExpected": builder_name,
                 "BuilderScraped": last_scraped_data.get("builder") or "",
                 "InspectionExpected": internal_inspection_type,
