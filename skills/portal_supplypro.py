@@ -16,6 +16,7 @@ import queue
 import random
 import re
 import threading
+import time
 from typing import Any, Callable, Optional
 
 # Ensure OpenSSL legacy handshake config is active before loading SQL Server drivers on macOS
@@ -1379,11 +1380,22 @@ class SupplyProPortalDriver:
             return True
         return False
 
-    def _click_first_matching(self, target, selectors: list[str], timeout: int = 8000) -> bool:
-        """Waits for and clicks the first visible element matching one of the candidate selectors."""
+    def _click_first_matching(
+        self,
+        target,
+        selectors: list[str],
+        timeout: int = 8000,
+        click_timeout: Optional[int] = None,
+    ) -> bool:
+        """
+        Waits up to `timeout` ms for the first visible element matching one of `selectors`,
+        then clicks it with `click_timeout` ms (defaults to `max(timeout, 30000)` so slow
+        SupplyPro ASP postbacks/scheduled navigations do not prematurely timeout inside `click()`).
+        """
         loc = self._find_visible_locator(target, selectors, timeout=timeout)
         if loc is not None:
-            loc.click(timeout=timeout)
+            effective_click_timeout = click_timeout if click_timeout is not None else max(timeout, 30000)
+            loc.click(timeout=effective_click_timeout)
             return True
         return False
 
@@ -1756,10 +1768,10 @@ class SupplyProPortalDriver:
             "a:has-text('Orders')",
             "a[href*='Orders/Default.asp' i]",
         ]
-        nav_loc = self._find_visible_locator(target, order_search_selectors, timeout=10000)
+        nav_loc = self._find_visible_locator(target, order_search_selectors, timeout=15000)
         if nav_loc is not None:
             with self._page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
-                nav_loc.click(timeout=10000)
+                nav_loc.click(timeout=30000)
             try:
                 self._page.wait_for_load_state("networkidle", timeout=15000)
             except Exception:
@@ -1776,11 +1788,11 @@ class SupplyProPortalDriver:
             sub_nav = self._find_visible_locator(
                 target,
                 ["a:has-text('Order Search')", "a[href*='orderlist.asp' i]"],
-                timeout=5000,
+                timeout=8000,
             )
             if sub_nav is not None:
                 with self._page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
-                    sub_nav.click(timeout=10000)
+                    sub_nav.click(timeout=30000)
                 try:
                     self._page.wait_for_load_state("networkidle", timeout=15000)
                 except Exception:
@@ -1816,10 +1828,10 @@ class SupplyProPortalDriver:
             "button:has-text('Search')",
         ]
         logger.info("Executing PO search for %s...", po_number)
-        search_btn = self._find_visible_locator(target, search_btn_selectors, timeout=10000)
+        search_btn = self._find_visible_locator(target, search_btn_selectors, timeout=15000)
         if search_btn is not None:
             with self._page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
-                search_btn.click(timeout=10000)
+                search_btn.click(timeout=30000)
         else:
             with self._page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
                 target.locator(po_input_selectors[0]).first.press("Enter")
@@ -1845,7 +1857,7 @@ class SupplyProPortalDriver:
         if detail_link is not None:
             logger.info("Opening Order Details page for PO %s...", po_number)
             with self._page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
-                detail_link.click(timeout=10000)
+                detail_link.click(timeout=30000)
             try:
                 self._page.wait_for_load_state("networkidle", timeout=15000)
             except Exception:
@@ -2133,7 +2145,7 @@ class SupplyProPortalDriver:
                 )
                 if update_sup_btn is not None:
                     with self._page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
-                        update_sup_btn.click(timeout=5000)
+                        update_sup_btn.click(timeout=30000)
                     try:
                         self._page.wait_for_load_state("networkidle", timeout=10000)
                     except Exception:
@@ -2173,11 +2185,46 @@ class SupplyProPortalDriver:
         ]
         logger.info("Clicking 'Update' to complete the order on SupplyPro...")
 
-        if not self._click_first_matching(target, update_btn_selectors, timeout=8000):
-            raise RuntimeError("Could not locate 'Update' button on Order Details page.")
+        try:
+            if not self._click_first_matching(
+                target,
+                update_btn_selectors,
+                timeout=12000,
+                click_timeout=30000,
+            ):
+                raise RuntimeError("Could not locate 'Update' button on Order Details page.")
+            self._page.wait_for_load_state("domcontentloaded", timeout=30000)
+        except Exception as update_err:
+            if "timeout" in str(update_err).lower():
+                logger.warning(
+                    "SupplyPro 'Update' postback timed out (%s); checking if completion already succeeded...",
+                    update_err,
+                )
+                try:
+                    self._page.wait_for_load_state("domcontentloaded", timeout=15000)
+                except Exception:
+                    pass
+                target = self._active_target()
+                post_select = self._find_complete_order_select(target, timeout=2500)
+                if post_select is None and self._is_order_already_complete(target, action_select_present=False):
+                    logger.info(
+                        "SupplyPro 'Update' postback completed despite slow navigation — order confirmed Complete."
+                    )
+                    self._click_first_matching(
+                        target,
+                        ["button#modalOkButton", "button:has-text('OK')"],
+                        timeout=3000,
+                        click_timeout=5000,
+                    )
+                    return "Completed"
+            raise
 
-        self._page.wait_for_load_state("domcontentloaded", timeout=30000)
-        self._click_first_matching(target, ["button#modalOkButton", "button:has-text('OK')"], timeout=3000)
+        self._click_first_matching(
+            target,
+            ["button#modalOkButton", "button:has-text('OK')"],
+            timeout=3000,
+            click_timeout=5000,
+        )
         logger.info("Order successfully marked as Completed and updated on SupplyPro.")
         return "Completed"
 
@@ -2288,6 +2335,42 @@ def _build_audit_system_instruction(
     return f"{base}{mappings_block}{reinspect_guard}{extra_block}"
 
 
+_GEMINI_TELEMETRY_LOCK = threading.Lock()
+GEMINI_MAX_ATTEMPTS = 4
+GEMINI_INITIAL_BACKOFF_SECONDS = 3.0
+
+
+def _is_transient_gemini_error(err: Exception) -> bool:
+    """
+    Returns True if `err` represents a retryable Vertex AI / Gemini error such as
+    429 RESOURCE_EXHAUSTED, 500 INTERNAL, 502/503 UNAVAILABLE, 504 DEADLINE_EXCEEDED,
+    or a transient network/HTTP timeout.
+    """
+    status_code = getattr(err, "code", None) or getattr(err, "status_code", None)
+    if status_code in (429, 500, 502, 503, 504):
+        return True
+    msg = f"{type(err).__name__}: {err}".lower()
+    retryable_tokens = (
+        "429",
+        "resource_exhausted",
+        "rate limit",
+        "quota",
+        "too many requests",
+        "500",
+        "502",
+        "503",
+        "unavailable",
+        "overloaded",
+        "504",
+        "deadline_exceeded",
+        "timed out",
+        "timeout",
+        "connection reset",
+        "servererror",
+    )
+    return any(tok in msg for tok in retryable_tokens)
+
+
 def audit_order_with_gemini(
     expected: dict[str, Any],
     scraped: dict[str, Any],
@@ -2299,6 +2382,8 @@ def audit_order_with_gemini(
     model_name: str = DEFAULT_GEMINI_MODEL,
     task_mappings: Optional[list[dict[str, Any]]] = None,
     is_reinspect: Optional[bool] = None,
+    max_attempts: int = GEMINI_MAX_ATTEMPTS,
+    initial_backoff_seconds: float = GEMINI_INITIAL_BACKOFF_SECONDS,
 ) -> SupplyProAuditResult:
     """
     Performs a 4-factor semantic comparison between the internal Burgess record (`expected`)
@@ -2378,63 +2463,85 @@ Evaluate `builderMatch`, `addressMatch`, `inspectionTypeMatch`, `feeMatch`, `ove
         is_reinspect=effective_reinspect,
     )
 
-    response = client.models.generate_content(
-        model=active_model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            response_schema=SupplyProAuditResult,
-            temperature=0.0,
-        ),
-    )
+    response = None
+    effective_attempts = max(1, int(max_attempts))
+    for attempt in range(1, effective_attempts + 1):
+        try:
+            response = client.models.generate_content(
+                model=active_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    response_mime_type="application/json",
+                    response_schema=SupplyProAuditResult,
+                    temperature=0.0,
+                ),
+            )
+            break
+        except Exception as gemini_err:
+            if attempt < effective_attempts and _is_transient_gemini_error(gemini_err):
+                backoff = float(initial_backoff_seconds) * (2 ** (attempt - 1))
+                jitter = random.uniform(0.5, 2.0) if initial_backoff_seconds >= 1.0 else 0.0
+                sleep_s = backoff + jitter
+                logger.warning(
+                    "Transient Gemini error on PO %s (attempt %d/%d: %s); retrying in %.2fs...",
+                    po_label,
+                    attempt,
+                    effective_attempts,
+                    gemini_err,
+                    sleep_s,
+                )
+                time.sleep(sleep_s)
+                continue
+            raise
 
-    if cost_tracker is not None:
-        call_cost = cost_tracker.record_usage(response, model_name=active_model)
-        if telemetry is not None:
-            telemetry.sync_from_cost_tracker(cost_tracker)
-        usage = getattr(response, "usage_metadata", None)
-        prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
-        output_tokens = (
-            int(getattr(usage, "candidates_token_count", 0) or 0)
-            + int(getattr(usage, "thoughts_token_count", 0) or 0)
-            if usage
-            else 0
-        )
-        logger.info(
-            "Gemini (%s) usage for PO %s: input=%d, output=%d, call_cost=$%.6f (cumulative cost=$%.6f)",
-            active_model,
-            po_label,
-            prompt_tokens,
-            output_tokens,
-            call_cost,
-            cost_tracker.total_cost,
-        )
-    else:
-        usage = getattr(response, "usage_metadata", None)
-        if usage is not None and telemetry is not None:
-            temp_tracker = CostTracker(model_name=active_model)
-            call_cost = temp_tracker.record_usage(response, model_name=active_model)
-            prompt_tokens = temp_tracker.total_input_tokens
-            output_tokens = temp_tracker.total_output_tokens
-            cached_tokens = temp_tracker.total_cached_tokens
-            total_tokens = int(getattr(usage, "total_token_count", 0) or (prompt_tokens + output_tokens))
-            telemetry.add_usage(
-                prompt_tokens,
-                output_tokens,
-                total_tokens=total_tokens,
-                cached_tokens=cached_tokens,
-                call_cost=call_cost,
+    with _GEMINI_TELEMETRY_LOCK:
+        if cost_tracker is not None:
+            call_cost = cost_tracker.record_usage(response, model_name=active_model)
+            if telemetry is not None:
+                telemetry.sync_from_cost_tracker(cost_tracker)
+            usage = getattr(response, "usage_metadata", None)
+            prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
+            output_tokens = (
+                int(getattr(usage, "candidates_token_count", 0) or 0)
+                + int(getattr(usage, "thoughts_token_count", 0) or 0)
+                if usage
+                else 0
             )
             logger.info(
-                "Gemini (%s) usage for PO %s: input=%d, output=%d, total=%d (cumulative cost=$%.6f)",
+                "Gemini (%s) usage for PO %s: input=%d, output=%d, call_cost=$%.6f (cumulative cost=$%.6f)",
                 active_model,
                 po_label,
                 prompt_tokens,
                 output_tokens,
-                total_tokens,
-                telemetry.estimated_cost_usd,
+                call_cost,
+                cost_tracker.total_cost,
             )
+        else:
+            usage = getattr(response, "usage_metadata", None)
+            if usage is not None and telemetry is not None:
+                temp_tracker = CostTracker(model_name=active_model)
+                call_cost = temp_tracker.record_usage(response, model_name=active_model)
+                prompt_tokens = temp_tracker.total_input_tokens
+                output_tokens = temp_tracker.total_output_tokens
+                cached_tokens = temp_tracker.total_cached_tokens
+                total_tokens = int(getattr(usage, "total_token_count", 0) or (prompt_tokens + output_tokens))
+                telemetry.add_usage(
+                    prompt_tokens,
+                    output_tokens,
+                    total_tokens=total_tokens,
+                    cached_tokens=cached_tokens,
+                    call_cost=call_cost,
+                )
+                logger.info(
+                    "Gemini (%s) usage for PO %s: input=%d, output=%d, total=%d (cumulative cost=$%.6f)",
+                    active_model,
+                    po_label,
+                    prompt_tokens,
+                    output_tokens,
+                    total_tokens,
+                    telemetry.estimated_cost_usd,
+                )
 
     if response.parsed and isinstance(response.parsed, SupplyProAuditResult):
         verdict = response.parsed
@@ -2764,15 +2871,25 @@ def _scrape_po_with_session_recovery(
             )
         return scraped
     except Exception as first_err:
-        if not _is_not_found_error(first_err) and _is_session_redirect_error(first_err, driver):
-            logger.warning(
-                "SupplyPro session expired on PO %s (%s); re-authenticating and retrying once...",
-                po_number,
-                first_err,
-            )
-            driver.login()
-            progress_logger.info("Re-authenticated into SupplyPro after session timeout")
-            return _invoke_scrape()
+        if not _is_not_found_error(first_err) and not _is_skipped_status_error(first_err):
+            if _is_session_redirect_error(first_err, driver):
+                logger.warning(
+                    "SupplyPro session expired on PO %s (%s); re-authenticating and retrying once...",
+                    po_number,
+                    first_err,
+                )
+                driver.login()
+                progress_logger.info("Re-authenticated into SupplyPro after session timeout")
+                return _invoke_scrape()
+            if "timeout" in str(first_err).lower():
+                logger.warning(
+                    "Transient Playwright timeout scraping PO %s (%s); ensuring session and retrying once...",
+                    po_number,
+                    first_err,
+                )
+                if hasattr(driver, "ensure_authenticated") and callable(driver.ensure_authenticated):
+                    driver.ensure_authenticated()
+                return _invoke_scrape()
         raise
 
 
@@ -3415,22 +3532,21 @@ def run_supplypro_sync(
                 child_expected_rec["reinspect"] = is_reinspect
 
                 try:
-                    with state_lock:
-                        task_ok, audit_verdict = validate_supplypro_task(
-                            internal_inspection_type=internal_inspection_type,
-                            supplypro_task_name=supplypro_task_name,
-                            is_reinspect=is_reinspect,
-                            builder_name=builder_name,
-                            task_mappings=task_mappings,
-                            expected_record=child_expected_rec,
-                            scraped_data=scraped_data,
-                            po_number=matched_po,
-                            telemetry=telemetry,
-                            cost_tracker=active_cost_tracker,
-                            model_name=parsed_params.model_name,
-                            prompt_instructions=parsed_params.prompt_instructions,
-                            user_note=item_user_note,
-                        )
+                    task_ok, audit_verdict = validate_supplypro_task(
+                        internal_inspection_type=internal_inspection_type,
+                        supplypro_task_name=supplypro_task_name,
+                        is_reinspect=is_reinspect,
+                        builder_name=builder_name,
+                        task_mappings=task_mappings,
+                        expected_record=child_expected_rec,
+                        scraped_data=scraped_data,
+                        po_number=matched_po,
+                        telemetry=telemetry,
+                        cost_tracker=active_cost_tracker,
+                        model_name=parsed_params.model_name,
+                        prompt_instructions=parsed_params.prompt_instructions,
+                        user_note=item_user_note,
+                    )
                     last_audit_verdict = audit_verdict
                 except Exception as audit_err:
                     technical_crash_err = audit_err
