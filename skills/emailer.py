@@ -184,10 +184,10 @@ def send_reconciliation_report(
     raw_recipient = str(
         run_params.get("recipientEmail")
         or run_params.get("recipient_email")
-        or os.getenv("REPORT_RECIPIENT_EMAIL", "").strip()
         or email_params.get("recipientEmail")
         or email_params.get("recipient_email")
         or email_params.get("email")
+        or os.getenv("REPORT_RECIPIENT_EMAIL", "").strip()
         or ""
     ).strip()
     recipient_list = [addr.strip() for addr in re.split(r"[,;]+", raw_recipient) if addr.strip()]
