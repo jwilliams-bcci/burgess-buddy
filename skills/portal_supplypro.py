@@ -450,6 +450,22 @@ def unpack_skill_parameters(raw_parameters: Any) -> dict[str, Any]:
         except (TypeError, ValueError):
             pass
 
+    trigger_val = _get_case_insensitive(merged, "triggerType", "trigger_type", "TriggerType")
+    if trigger_val is not None and str(trigger_val).strip():
+        merged["triggerType"] = str(trigger_val).strip()
+
+    auto_pull_val = _coerce_optional_bool(
+        _get_case_insensitive(merged, "autoPullInvoices", "auto_pull_invoices", "AutoPullInvoices")
+    )
+    if auto_pull_val is not None:
+        merged["autoPullInvoices"] = auto_pull_val
+
+    acc_uid_val = _get_case_insensitive(
+        merged, "accountingUserId", "accounting_user_id", "AccountingUserId"
+    )
+    if acc_uid_val is not None and str(acc_uid_val).strip().isdigit():
+        merged["accountingUserId"] = int(str(acc_uid_val).strip())
+
     return merged
 
 
@@ -502,6 +518,17 @@ class SupplyProParameters(BaseModel):
     attach_csv: bool = Field(default=True, alias="attachCsv")
     prompt_instructions: Optional[str] = Field(default=None, alias="promptInstructions")
     execution_id: Optional[int] = Field(default=None, alias="executionId")
+    trigger_type: str = Field(default="Manual", alias="triggerType")
+    auto_pull_invoices: bool = Field(default=True, alias="autoPullInvoices")
+    accounting_user_id: int = Field(
+        default_factory=lambda: (
+            int(os.getenv("BURGESS_DEFAULT_USER_ID", "6045"))
+            if os.getenv("BURGESS_DEFAULT_USER_ID", "6045").strip().isdigit()
+            and int(os.getenv("BURGESS_DEFAULT_USER_ID", "6045")) > 1
+            else 6045
+        ),
+        alias="accountingUserId",
+    )
     headless: bool = Field(default_factory=_default_headless)
     slow_mo: int = Field(default_factory=_default_slow_mo, alias="slowMo")
     login_url: str = Field(
@@ -3139,6 +3166,76 @@ def _create_portal_driver(
     return SupplyProPortalDriver(**kwargs)
 
 
+def ensure_daily_invoices_generated(
+    client: Any,
+    report_date: str,
+    user_id: int = 6045,
+    dry_run: bool = False,
+) -> int:
+    """
+    Pre-flight check for scheduled weekday runs:
+      1. Verifies `report_date` is a weekday (Mon–Fri).
+      2. Calls `client.get_accounting_report_preview(report_date)` (`bspAccountingViewQA2`)
+         to check if invoices have already been pulled for `report_date`.
+      3. If `0` records exist and `dry_run` is False, invokes
+         `client.generate_accounting_invoices(report_date, user_id=user_id)`
+         (`bspAccountingVerifyQA2`, the Portal Accounting 'Invoice' button) so the
+         7:00 AM scheduled SupplyPro sync never misses the morning invoice batch.
+    """
+    parsed_dt = _parse_iso_date(report_date)
+    if parsed_dt is not None and parsed_dt.weekday() >= 5:
+        logger.info("Skipping Accounting Invoice pull check for weekend date %s.", report_date)
+        return 0
+
+    if not hasattr(client, "get_accounting_report_preview") or not callable(
+        getattr(client, "get_accounting_report_preview", None)
+    ):
+        return 0
+
+    try:
+        preview_rows = client.get_accounting_report_preview(report_date)
+    except Exception as preview_err:
+        logger.warning(
+            "Accounting Report Preview check failed for %s (%s); skipping auto-invoice pull.",
+            report_date,
+            preview_err,
+        )
+        return 0
+
+    if preview_rows:
+        progress_logger.info(
+            "Accounting invoices for %s already generated (%d records) — skipping Invoice pull",
+            report_date,
+            len(preview_rows),
+        )
+        return len(preview_rows)
+
+    if dry_run:
+        progress_logger.info(
+            "[DRY-RUN] No accounting invoices found for %s — skipping GetAccountingReport pull in dry-run mode",
+            report_date,
+        )
+        return 0
+
+    if not hasattr(client, "generate_accounting_invoices") or not callable(
+        getattr(client, "generate_accounting_invoices", None)
+    ):
+        return 0
+
+    progress_logger.info(
+        "No accounting invoices found yet for %s — triggering Accounting 'Invoice' pull (UserID=%d)...",
+        report_date,
+        user_id,
+    )
+    generated_rows = client.generate_accounting_invoices(report_date, user_id=user_id)
+    progress_logger.info(
+        "Accounting 'Invoice' pull complete for %s (%d invoice records generated)",
+        report_date,
+        len(generated_rows),
+    )
+    return len(generated_rows)
+
+
 def run_supplypro_sync(
     parameters: dict[str, Any],
     allowed_skills: Optional[list[str]] = None,
@@ -3277,48 +3374,63 @@ def run_supplypro_sync(
                 clean_po = str(queued_po).strip()
                 if clean_po:
                     orders_to_process.append(fetch_expected_order_from_db(clean_po, fallback_params=parsed_params))
-        elif active_start_date or active_end_date:
-            date_range_days = _expand_date_range(active_start_date, active_end_date)
-            progress_logger.info(
-                "Fetching pending orders across date range %s to %s (%d day(s))",
-                date_range_days[0] if date_range_days else active_start_date,
-                date_range_days[-1] if date_range_days else active_end_date,
-                len(date_range_days),
-            )
-            seen_range_keys: set[tuple[str, str]] = set()
-            for day_str in date_range_days:
-                raw_day_pending = client.get_pending_supplypro_orders(
+        else:
+            is_scheduled_run = str(parsed_params.trigger_type or "").strip().lower() == "scheduled"
+            if is_scheduled_run and parsed_params.auto_pull_invoices:
+                invoice_target_date = (
+                    active_end_date
+                    or active_posted_date
+                    or datetime.now().strftime("%Y-%m-%d")
+                )
+                ensure_daily_invoices_generated(
+                    client=client,
+                    report_date=invoice_target_date,
+                    user_id=parsed_params.accounting_user_id,
+                    dry_run=dry_run,
+                )
+
+            if active_start_date or active_end_date:
+                date_range_days = _expand_date_range(active_start_date, active_end_date)
+                progress_logger.info(
+                    "Fetching pending orders across date range %s to %s (%d day(s))",
+                    date_range_days[0] if date_range_days else active_start_date,
+                    date_range_days[-1] if date_range_days else active_end_date,
+                    len(date_range_days),
+                )
+                seen_range_keys: set[tuple[str, str]] = set()
+                for day_str in date_range_days:
+                    raw_day_pending = client.get_pending_supplypro_orders(
+                        extract_type=parsed_params.extract_type,
+                        limit=parsed_params.batch_limit,
+                        posted_date=day_str,
+                    )
+                    for item in raw_day_pending:
+                        if not _get_case_insensitive(item, "poNumber", "PONumber", "po"):
+                            continue
+                        norm_rec = normalize_pending_order_record(item)
+                        rec_key = (
+                            str(norm_rec.get("invoiceNumber") or "").strip(),
+                            str(norm_rec.get("poNumber") or "").strip(),
+                        )
+                        if rec_key not in seen_range_keys:
+                            seen_range_keys.add(rec_key)
+                            orders_to_process.append(norm_rec)
+                            if parsed_params.batch_limit and len(orders_to_process) >= parsed_params.batch_limit:
+                                break
+                    if parsed_params.batch_limit and len(orders_to_process) >= parsed_params.batch_limit:
+                        break
+            else:
+                batch_posted_date = active_posted_date or datetime.now().strftime("%Y-%m-%d")
+                raw_pending = client.get_pending_supplypro_orders(
                     extract_type=parsed_params.extract_type,
                     limit=parsed_params.batch_limit,
-                    posted_date=day_str,
+                    posted_date=batch_posted_date,
                 )
-                for item in raw_day_pending:
-                    if not _get_case_insensitive(item, "poNumber", "PONumber", "po"):
-                        continue
-                    norm_rec = normalize_pending_order_record(item)
-                    rec_key = (
-                        str(norm_rec.get("invoiceNumber") or "").strip(),
-                        str(norm_rec.get("poNumber") or "").strip(),
-                    )
-                    if rec_key not in seen_range_keys:
-                        seen_range_keys.add(rec_key)
-                        orders_to_process.append(norm_rec)
-                        if parsed_params.batch_limit and len(orders_to_process) >= parsed_params.batch_limit:
-                            break
-                if parsed_params.batch_limit and len(orders_to_process) >= parsed_params.batch_limit:
-                    break
-        else:
-            batch_posted_date = active_posted_date or datetime.now().strftime("%Y-%m-%d")
-            raw_pending = client.get_pending_supplypro_orders(
-                extract_type=parsed_params.extract_type,
-                limit=parsed_params.batch_limit,
-                posted_date=batch_posted_date,
-            )
-            orders_to_process = [
-                normalize_pending_order_record(item)
-                for item in raw_pending
-                if _get_case_insensitive(item, "poNumber", "PONumber", "po")
-            ]
+                orders_to_process = [
+                    normalize_pending_order_record(item)
+                    for item in raw_pending
+                    if _get_case_insensitive(item, "poNumber", "PONumber", "po")
+                ]
 
         total_orders = len(orders_to_process)
         progress_logger.info("Loaded %d pending orders", total_orders)

@@ -151,6 +151,7 @@ class BurgessApiClient:
         self.client_secret = os.getenv("INTERNAL_API_CLIENT_SECRET")
         self._token: Optional[str] = None
         self._token_expires_at: float = 0.0
+        self.authenticated_user_id: Optional[int] = None
 
         self.timeout = timeout
         self._client = httpx.Client(
@@ -206,6 +207,9 @@ class BurgessApiClient:
             )
 
         self._token = data.get("token")
+        raw_uid = data.get("userID") or data.get("userId") or data.get("UserID")
+        if raw_uid is not None and str(raw_uid).strip().isdigit():
+            self.authenticated_user_id = int(str(raw_uid).strip())
         exp_str = data.get("expirationTime")
         if exp_str:
             if exp_str.endswith("Z"):
@@ -638,4 +642,93 @@ class BurgessApiClient:
             json_data=dto,
         )
         return result if isinstance(result, dict) else {"result": result}
+
+    @staticmethod
+    def _format_us_report_date(raw_date: str) -> str:
+        """Converts 'YYYY-MM-DD' (or 'MM/DD/YYYY') into 'MM/DD/YYYY' for AccountingController."""
+        clean = str(raw_date or "").strip()[:10]
+        for fmt in ("%Y-%m-%d", "%m/%d/%Y"):
+            try:
+                return datetime.strptime(clean, fmt).strftime("%m/%d/%Y")
+            except ValueError:
+                continue
+        return clean
+
+    def get_accounting_report_preview(self, report_date: str) -> list[dict[str, Any]]:
+        """
+        Checks existing `tblAccountingHistory` records for `report_date` (read-only).
+        Endpoint: GET /api/Accounting/GetAccountingReportPreview?ReportDate=MM/dd/yyyy
+        (`EXEC bspAccountingViewQA2 @ReportDate='MM/dd/yyyy'`).
+        """
+        formatted_date = self._format_us_report_date(report_date)
+        logger.info("Checking Accounting Report Preview for ReportDate=%s", formatted_date)
+        data = self._request(
+            "GET",
+            "/api/Accounting/GetAccountingReportPreview",
+            params={"ReportDate": formatted_date},
+        )
+        if isinstance(data, dict):
+            if data.get("isSuccess") is False or data.get("IsSuccess") is False:
+                raise BurgessApiError(
+                    f"GetAccountingReportPreview failed for {formatted_date}: "
+                    f"{data.get('message') or data.get('Message') or 'Unknown error'}"
+                )
+            rows = (
+                data.get("accounting")
+                or data.get("Accounting")
+                or data.get("data")
+                or data.get("Data")
+                or []
+            )
+            return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+        if isinstance(data, list):
+            return [r for r in data if isinstance(r, dict)]
+        return []
+
+    def generate_accounting_invoices(
+        self,
+        report_date: str,
+        user_id: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Triggers the daily Accounting 'Invoice' pull (`EXEC bspAccountingVerifyQA2`).
+        Endpoint: GET /api/Accounting/GetAccountingReport?ReportDate=MM/dd/yyyy&UserID={user_id}
+        Defaults `user_id` to `6045` (`burgess_buddy` security user ID).
+        """
+        formatted_date = self._format_us_report_date(report_date)
+        env_uid = os.getenv("BURGESS_DEFAULT_USER_ID", "6045").strip()
+        default_uid = int(env_uid) if env_uid.isdigit() and int(env_uid) > 1 else 6045
+        effective_user_id = int(
+            user_id
+            if user_id is not None and int(user_id) > 0
+            else (self.authenticated_user_id or default_uid)
+        )
+        logger.info(
+            "Triggering Accounting 'Invoice' pull (GetAccountingReport) for ReportDate=%s, UserID=%d",
+            formatted_date,
+            effective_user_id,
+        )
+        data = self._request(
+            "GET",
+            "/api/Accounting/GetAccountingReport",
+            params={"ReportDate": formatted_date, "UserID": effective_user_id},
+        )
+        if isinstance(data, dict):
+            if data.get("isSuccess") is False or data.get("IsSuccess") is False:
+                raise BurgessApiError(
+                    f"GetAccountingReport (bspAccountingVerifyQA2) failed for {formatted_date}: "
+                    f"{data.get('message') or data.get('Message') or 'Unknown error'}"
+                )
+            rows = (
+                data.get("accounting")
+                or data.get("Accounting")
+                or data.get("data")
+                or data.get("Data")
+                or []
+            )
+            return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+        if isinstance(data, list):
+            return [r for r in data if isinstance(r, dict)]
+        return []
+
 
