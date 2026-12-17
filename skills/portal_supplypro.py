@@ -988,6 +988,49 @@ DEFAULT_SUPPLYPRO_TASK_MAPPINGS: list[dict[str, Any]] = [
         "isReinspect": None,
         "isActive": True,
     },
+    # Sewer Camera / Plumbing Camera / Sewer Scope equivalences (Perry Homes, Toll Bros, Trumark, McKinley, etc.)
+    {
+        "builderName": None,
+        "internalInspectionType": "Sewer Camera",
+        "supplyProTaskName": "Final Plumbing Camera Inspection",
+        "isReinspect": False,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Sewer Camera",
+        "supplyProTaskName": "Plumbing Camera Inspection",
+        "isReinspect": False,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Sewer Camera",
+        "supplyProTaskName": "Sewer Scope",
+        "isReinspect": False,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Sewer Camera",
+        "supplyProTaskName": "Inspection: Sewer Scope",
+        "isReinspect": False,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Sewer Camera",
+        "supplyProTaskName": "Sewer Camera Scope",
+        "isReinspect": False,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Sewer Camera",
+        "supplyProTaskName": "Third Party Sewer Scope",
+        "isReinspect": False,
+        "isActive": True,
+    },
 ]
 
 _REINSPECT_TERM_RE = re.compile(r"\bre[\-\s]*inspect(?:ion)?\b", re.IGNORECASE)
@@ -1222,6 +1265,25 @@ def match_sql_task_mapping(
                     and (not is_reinspect or not map_int.endswith("-1"))
                 ):
                     return rule
+
+    # Loosened Sewer Camera family match: when internal type is a Sewer Camera inspection,
+    # accept any SupplyPro task describing a plumbing/sewer camera or sewer scope inspection.
+    if not is_reinspect and int_base in ("sewer camera", "sewer camera final", "sewer cam rough"):
+        sewer_camera_keywords = (
+            "plumbing camera",
+            "sewer camera",
+            "sewer scope",
+            "camera sewer",
+            "camera inspection",
+        )
+        if any(kw in sp_base for kw in sewer_camera_keywords):
+            return {
+                "builderName": builder_name,
+                "internalInspectionType": internal_inspection_type,
+                "supplyProTaskName": _strip_po_brackets(supplypro_task_name),
+                "isReinspect": False,
+                "isActive": True,
+            }
 
     return None
 
@@ -2309,6 +2371,8 @@ STRICT 4-FACTOR MATCHING RULES:
      * HERS Mappings (e.g., `LGI`):
        - "HERS Thermal Rough" = "Insulation Inspection"
        - "HERS Final" = "Inspection Air Seal"
+     * Sewer Camera (`Sewer Camera`, `Sewer Camera Final`, `Sewer Cam Rough`):
+       - Matches any SupplyPro sewer, plumbing, or drain camera/video/scope inspection task, including "Final Plumbing Camera Inspection", "Plumbing Camera Inspection", "Sewer Scope", "Inspection: Sewer Scope", "Sewer Camera Scope", "Third Party Sewer Scope", and "Camera Inspection".
 4. Fee (`feeMatch`):
    - Require an exact cent-for-cent numerical match ($0.00 variance; compare rounded to 2 decimal places).
    - If no expected fee is available in the database record (`fee` is null/None), verify that the scraped amount is a valid positive fee (> 0).
