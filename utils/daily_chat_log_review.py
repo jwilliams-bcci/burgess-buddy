@@ -1,8 +1,8 @@
 """
 Read-only helper script for the Burgess Buddy Daily Log Review automation.
 Fetches:
-  1. Last 24h rows from [ai].[AgentChatLogs] (joined to [dbo].[tblUser] when permitted),
-     ordered by UserId ASC, CreatedAt ASC.
+  1. Last 24h rows from [ai].[AgentChatLogs] where GeneratedSql IS NOT NULL
+     (joined to [dbo].[tblUser] when permitted), ordered by UserId ASC, CreatedAt ASC.
   2. Current 'CompanyRules' from [ai].[AgentGlobalSettings] and personal rules from [ai].[UserAgentSettings].
   3. Current column list of all views in the [ai] schema from INFORMATION_SCHEMA.COLUMNS.
 """
@@ -87,6 +87,7 @@ def main():
                 FROM [ai].[AgentChatLogs] l
                 LEFT JOIN [dbo].[tblUser] u ON l.UserId = u.UserID
                 WHERE l.CreatedAt >= DATEADD(hour, -24, SYSUTCDATETIME())
+                  AND l.GeneratedSql IS NOT NULL
                 ORDER BY l.UserId ASC, l.CreatedAt ASC
             """)).mappings().all()
         except Exception:
@@ -95,6 +96,7 @@ def main():
                 SELECT l.*, CAST(NULL AS nvarchar(255)) AS UserName
                 FROM [ai].[AgentChatLogs] l
                 WHERE l.CreatedAt >= DATEADD(hour, -24, SYSUTCDATETIME())
+                  AND l.GeneratedSql IS NOT NULL
                 ORDER BY l.UserId ASC, l.CreatedAt ASC
             """)).mappings().all()
 
