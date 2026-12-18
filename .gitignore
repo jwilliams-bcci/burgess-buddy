@@ -19,3 +19,6 @@ __pycache__/
 *.log
 .pytest_cache/
 .cache/
+
+# Google Apps Script clasp binding (use .clasp.json.example as template)
+workspace-addon/.clasp.json

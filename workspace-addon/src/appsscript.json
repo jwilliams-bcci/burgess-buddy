@@ -1,0 +1,59 @@
+{
+  "timeZone": "America/Chicago",
+  "exceptionLogging": "STACKDRIVER",
+  "runtimeVersion": "V8",
+  "oauthScopes": [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/script.external_request",
+    "https://www.googleapis.com/auth/gmail.addons.execute",
+    "https://www.googleapis.com/auth/gmail.addons.current.message.readonly",
+    "https://www.googleapis.com/auth/gmail.addons.current.action.compose",
+    "https://www.googleapis.com/auth/drive.addons.metadata.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/spreadsheets.currentonly"
+  ],
+  "urlFetchWhitelist": [
+    "https://portal2backend.burgess-inc.com/",
+    "https://test-portal2backend.burgess-inc.com/"
+  ],
+  "addOns": {
+    "common": {
+      "name": "Burgess Buddy",
+      "logoUrl": "https://portal2.burgess-inc.com/favicon.ico",
+      "useLocaleFromApp": true,
+      "layoutProperties": {
+        "primaryColor": "#1B365D",
+        "secondaryColor": "#2B6CB0"
+      },
+      "homepageTrigger": {
+        "runFunction": "onHomepage",
+        "enabled": true
+      },
+      "openLinkUrlPrefixes": [
+        "https://portal2.burgess-inc.com/",
+        "https://test-portal2.burgess-inc.com/",
+        "https://drive.google.com/"
+      ]
+    },
+    "gmail": {
+      "contextualTriggers": [
+        {
+          "unconditional": {},
+          "onTriggerFunction": "onGmailMessageOpen"
+        }
+      ]
+    },
+    "drive": {
+      "onItemsSelectedTrigger": {
+        "runFunction": "onDriveItemsSelected"
+      }
+    },
+    "sheets": {
+      "homepageTrigger": {
+        "runFunction": "onSheetsHomepage",
+        "enabled": true
+      }
+    }
+  }
+}
