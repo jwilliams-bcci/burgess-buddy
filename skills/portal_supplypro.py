@@ -864,6 +864,15 @@ def fetch_expected_order_from_db(
     return defaults
 
 
+# Default builder alias mappings (Internal BuilderExpected <-> SupplyPro BuilderScraped)
+DEFAULT_SUPPLYPRO_BUILDER_MAPPINGS: dict[str, list[str]] = {
+    "COA Everywhere, Inc.": [
+        "Colen Built - Colen Built Division",
+        "Colen Built",
+    ],
+}
+
+
 # Default seed mappings from BORE.ai.SupplyProTaskMappings (used as fallback when DB is unreachable)
 DEFAULT_SUPPLYPRO_TASK_MAPPINGS: list[dict[str, Any]] = [
     # Global equivalences
@@ -876,12 +885,47 @@ DEFAULT_SUPPLYPRO_TASK_MAPPINGS: list[dict[str, Any]] = [
     },
     {
         "builderName": None,
+        "internalInspectionType": "Energy Code Pre-Insulation",
+        "supplyProTaskName": "Energy Blocking Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
         "internalInspectionType": "Thermal Enclosure Rough",
         "supplyProTaskName": "Pre-Drywall",
         "isReinspect": None,
         "isActive": True,
     },
     # Davidson Homes mappings
+    {
+        "builderName": "Davidson Homes",
+        "internalInspectionType": "Final - Davidson Homes",
+        "supplyProTaskName": "Q.I. Inspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final - Davidson Homes",
+        "supplyProTaskName": "Q.I. Inspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": "Davidson Homes",
+        "internalInspectionType": "Final - Davidson Homes",
+        "supplyProTaskName": "Q.I. Reinspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final - Davidson Homes",
+        "supplyProTaskName": "Q.I. Reinspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
     {
         "builderName": "Davidson Homes",
         "internalInspectionType": "Final - Davidson Homes-1",
@@ -942,6 +986,20 @@ DEFAULT_SUPPLYPRO_TASK_MAPPINGS: list[dict[str, Any]] = [
         "builderName": None,
         "internalInspectionType": "Final - Davidson Homes-2",
         "supplyProTaskName": "2M inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": "Davidson Homes",
+        "internalInspectionType": "Final-Davidson Homes",
+        "supplyProTaskName": "Q.I. Inspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final-Davidson Homes",
+        "supplyProTaskName": "Q.I. Inspect",
         "isReinspect": None,
         "isActive": True,
     },
@@ -1031,6 +1089,427 @@ DEFAULT_SUPPLYPRO_TASK_MAPPINGS: list[dict[str, Any]] = [
         "isReinspect": False,
         "isActive": True,
     },
+    # Blower Door-Duct Leakage
+    {
+        "builderName": None,
+        "internalInspectionType": "Blower Door-Duct Leakage",
+        "supplyProTaskName": "Blower Test",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Blower Door-Duct Leakage",
+        "supplyProTaskName": "EPO: Blower Door Testing",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # Building Envelope & Building Envelope - Toll Brothers
+    {
+        "builderName": None,
+        "internalInspectionType": "Building Envelope",
+        "supplyProTaskName": "EPO: Housewrap Inspection - 3rd Party",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Building Envelope",
+        "supplyProTaskName": "EPO:Envelope Re-Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Building Envelope - Toll Brothers",
+        "supplyProTaskName": "EPO: House wrap reinspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Building Envelope - Toll Brothers",
+        "supplyProTaskName": "Inspection: House Wrap 3rd Party",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # Energy Code & Energy Plan Review
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Code Final 2021",
+        "supplyProTaskName": "Final Energy Test",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Code Rough 2015",
+        "supplyProTaskName": "EPO: Inspection - Insulation Energy",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Code Rough 2015",
+        "supplyProTaskName": "Inspection - Insulation Energy",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Code Rough 2021",
+        "supplyProTaskName": "Energy Pre Drywall",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Plan Review",
+        "supplyProTaskName": "Code Compliance Plan Review",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # Energy Star
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Star Final 2015",
+        "supplyProTaskName": "EPO: Inspection: Energy Star 3.2 Final",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Star Final 2018",
+        "supplyProTaskName": "EPO: Energy Final Re Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Star Final 2018",
+        "supplyProTaskName": "Energy Star Certification",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Star Final 2021",
+        "supplyProTaskName": "Energy Final",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Star Final 2024",
+        "supplyProTaskName": "EPO: energy final reinspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Star Pre-Insulation 2015",
+        "supplyProTaskName": "EPO: Pre-Drywall & Pre-Insulation Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Star Thermal Enclosure Rough 2015",
+        "supplyProTaskName": "EPO: Inspection: Insulation Re-Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Energy Star Thermal Enclosure Rough 2015",
+        "supplyProTaskName": "Energy rough Reinspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # Final & Builder-Specific Final Variants
+    {
+        "builderName": None,
+        "internalInspectionType": "Final",
+        "supplyProTaskName": "EPO: Inspection: Final QA Burgess",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final",
+        "supplyProTaskName": "EPO: final Qa reInspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final",
+        "supplyProTaskName": "FINAL INSPECTION",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final",
+        "supplyProTaskName": "Final QA Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final",
+        "supplyProTaskName": "Inspection: Final QA Burgess",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final",
+        "supplyProTaskName": "Reinspection: Final Burgess",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final Code",
+        "supplyProTaskName": "CITY FINAL INSPECTION",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final Code",
+        "supplyProTaskName": "EPO: CITY FINAL INSPECTION",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final Code",
+        "supplyProTaskName": "Final Building Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final Compliance",
+        "supplyProTaskName": "EPO: Final Reinspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final Compliance",
+        "supplyProTaskName": "Final Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final Compliance",
+        "supplyProTaskName": "Final Re-Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final Compliance",
+        "supplyProTaskName": "Final Reinspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final McKinley Homes",
+        "supplyProTaskName": "QUALITY INSPECTION",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Final Perry - Texas",
+        "supplyProTaskName": "*QUALITY INSPECTIONS - FINAL INSPECTION",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # Foundation, HERS, Interior Final, No-Burn Joist
+    {
+        "builderName": None,
+        "internalInspectionType": "Foundation Pre-Pour MFC",
+        "supplyProTaskName": "Engineering Foundation Insp",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "HERS Final 2018",
+        "supplyProTaskName": "Final Energy Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "HERS Final 2018",
+        "supplyProTaskName": "Inspection: Final Energy 3rd Party",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "HERS Final 2024",
+        "supplyProTaskName": "EPO: HERS Re-Inspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "HERS Thermal Bypass Rough 2021",
+        "supplyProTaskName": "Thermal Bypass",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "HERS Thermal Bypass Rough 2021",
+        "supplyProTaskName": "Thermal Bypass Check",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "HERS Thermal Bypass Rough 2021",
+        "supplyProTaskName": "Thermal rough reinspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Interior Final TH - MI",
+        "supplyProTaskName": "3rd Party Final",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "No-Burn Joist Testing",
+        "supplyProTaskName": "BSMT Fire Rating Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # Pre-Drywall & Pre-Drywall Variants
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall",
+        "supplyProTaskName": "EPO: Frame Reinspect",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall",
+        "supplyProTaskName": "EPO: Frame Reinspection - Mechanicals",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall",
+        "supplyProTaskName": "Frame Reinspection - Mechanicals",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall",
+        "supplyProTaskName": "Inspection: Frame Re Inspect Burgess",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall",
+        "supplyProTaskName": "predrywall reinspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall Compliance",
+        "supplyProTaskName": "EPO: Frame & MEP Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall Compliance",
+        "supplyProTaskName": "Frame & MEP Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall Compliance",
+        "supplyProTaskName": "Frame Re-Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall SD",
+        "supplyProTaskName": "EPO: Third Party Inspection-Framing/Rough",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Pre-Drywall WI MHI",
+        "supplyProTaskName": "Inspection: Pre Insulation / Duct Leakage Burgess",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    # Roof, Thermal Imaging, Windstorm
+    {
+        "builderName": None,
+        "internalInspectionType": "Roof Drone Final- Taylor Morrison",
+        "supplyProTaskName": "Inspection Roof Final",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Roof Final",
+        "supplyProTaskName": "Roof Re-final",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Roof Final Shea Homes",
+        "supplyProTaskName": "Roof Complete Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Thermal Imaging",
+        "supplyProTaskName": "Infrared Inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Windstorm Exterior Sheathing – ENG",
+        "supplyProTaskName": "Windstorm inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
+    {
+        "builderName": None,
+        "internalInspectionType": "Windstorm Exterior Sheathing â€“ ENG",
+        "supplyProTaskName": "Windstorm inspection",
+        "isReinspect": None,
+        "isActive": True,
+    },
 ]
 
 _REINSPECT_TERM_RE = re.compile(r"\bre[\-\s]*inspect(?:ion)?\b", re.IGNORECASE)
@@ -1116,19 +1595,22 @@ def load_supplypro_task_mappings(
     merging any explicit `extra_mappings` and default baseline rules.
     """
     loaded: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str, str]] = set()
+    index_by_key: dict[tuple[str, str, str], int] = {}
 
     def _add(entry: Optional[dict[str, Any]]) -> None:
         if not entry:
             return
         key = (
             (entry.get("builderName") or "").lower(),
-            entry["internalInspectionType"].lower(),
-            entry["supplyProTaskName"].lower(),
+            _canonical_task_key(entry["internalInspectionType"]),
+            _canonical_task_key(entry["supplyProTaskName"]),
         )
-        if key not in seen_keys:
-            seen_keys.add(key)
+        if key not in index_by_key:
+            index_by_key[key] = len(loaded)
             loaded.append(entry)
+        elif entry.get("isReinspect") is None:
+            # If a broader rule allows both reinspect=True and False, upgrade any narrower rule
+            loaded[index_by_key[key]]["isReinspect"] = None
 
     if extra_mappings:
         for item in extra_mappings:
@@ -1186,24 +1668,86 @@ def load_supplypro_task_mappings(
     return loaded
 
 
+def is_approved_builder_match(
+    expected_builder: Optional[str],
+    scraped_builder: Optional[str],
+) -> bool:
+    """
+    Returns True if `expected_builder` and `scraped_builder` match via:
+      1. Case-insensitive exact or corporate/division substring match, or
+      2. Explicit alias mapping in `DEFAULT_SUPPLYPRO_BUILDER_MAPPINGS`
+         (e.g., 'COA Everywhere, Inc.' <-> 'Colen Built - Colen Built Division').
+    """
+    if not expected_builder or not scraped_builder:
+        return False
+    eb = re.sub(r"\s+", " ", expected_builder.strip()).lower()
+    sb = re.sub(r"\s+", " ", scraped_builder.strip()).lower()
+    if not eb or not sb:
+        return False
+    if eb == sb or eb in sb or sb in eb:
+        return True
+
+    eb_no_punct = re.sub(r"[^\w\s]", "", eb).strip()
+    sb_no_punct = re.sub(r"[^\w\s]", "", sb).strip()
+    if eb_no_punct and sb_no_punct and (
+        eb_no_punct == sb_no_punct or eb_no_punct in sb_no_punct or sb_no_punct in eb_no_punct
+    ):
+        return True
+
+    for exp_key, aliases in DEFAULT_SUPPLYPRO_BUILDER_MAPPINGS.items():
+        ek = re.sub(r"\s+", " ", exp_key.strip()).lower()
+        ek_no_punct = re.sub(r"[^\w\s]", "", ek).strip()
+        exp_matches_left = eb == ek or ek in eb or eb in ek or (eb_no_punct and eb_no_punct == ek_no_punct)
+        scr_matches_left = sb == ek or ek in sb or sb in ek or (sb_no_punct and sb_no_punct == ek_no_punct)
+        for alias in aliases:
+            al = re.sub(r"\s+", " ", alias.strip()).lower()
+            al_no_punct = re.sub(r"[^\w\s]", "", al).strip()
+            scr_matches_right = sb == al or al in sb or sb in al or (sb_no_punct and sb_no_punct == al_no_punct)
+            exp_matches_right = eb == al or al in eb or eb in al or (eb_no_punct and eb_no_punct == al_no_punct)
+            if (exp_matches_left and scr_matches_right) or (scr_matches_left and exp_matches_right):
+                return True
+    return False
+
+
 def _builder_matches_mapping(
     order_builder: Optional[str],
     mapping_builder: Optional[str],
 ) -> bool:
     """
-    Returns True if `mapping_builder` matches `order_builder` (case-insensitive exact
-    or corporate/division prefix match, e.g., 'Davidson Homes' vs 'Davidson Homes - Texas').
+    Returns True if `mapping_builder` matches `order_builder` (case-insensitive exact,
+    corporate/division prefix match, or approved builder alias).
     """
-    if not mapping_builder or not order_builder:
-        return False
-    ob = order_builder.strip().lower()
-    mb = mapping_builder.strip().lower()
-    return ob == mb or mb in ob or ob in mb
+    return is_approved_builder_match(order_builder, mapping_builder)
+
+
+_INV_PREFIX_RE = re.compile(r"^\s*inv(?:oice)?\.?\s*#?\s*\d+\s*[\.\:\-]?\s*", re.IGNORECASE)
 
 
 def _strip_po_brackets(task_str: str) -> str:
-    """Strips bracketed PO metadata like `[00081-12488-1050][PO]` while preserving `(1)` or `-1`."""
-    return re.sub(r"\s*\[[^\]]*\]", "", (task_str or "")).strip()
+    """
+    Strips bracketed PO/ID metadata like `[00081-12488-1050][PO]` and leading
+    `Inv <number>.` prefixes (e.g. `Inv 4825758. Thermal rough reinspection`)
+    while preserving `(1)` or `-1`.
+    """
+    cleaned = re.sub(r"\s*\[[^\]]*\]", "", (task_str or "")).strip()
+    cleaned = _INV_PREFIX_RE.sub("", cleaned).strip()
+    return cleaned
+
+
+def _canonical_task_key(task_str: str) -> str:
+    """
+    Produces a normalized lowercase comparison key for an inspection/task string:
+      - Strips bracketed PO/ID suffixes (`[...]`) and leading `Inv <number>.` prefixes
+      - Normalizes UTF-8 mojibake (`â€“`, `â€”`) and Unicode dashes (`–`, `—`) to `-`
+      - Normalizes whitespace around hyphens and colons and collapses multiple spaces
+    """
+    base = _strip_po_brackets(task_str)
+    for dash_variant in ("â€“", "â€”", "\u2013", "\u2014", "\u2212"):
+        base = base.replace(dash_variant, "-")
+    base = re.sub(r"\s*:\s*", ": ", base)
+    base = re.sub(r"\s*-\s*", " - ", base)
+    base = re.sub(r"\s+", " ", base).strip().lower()
+    return base
 
 
 def match_sql_task_mapping(
@@ -1222,8 +1766,10 @@ def match_sql_task_mapping(
     mappings = task_mappings if task_mappings is not None else DEFAULT_SUPPLYPRO_TASK_MAPPINGS
     int_clean = (internal_inspection_type or "").strip().lower()
     int_base = _strip_po_brackets(internal_inspection_type or "").lower()
+    int_canon = _canonical_task_key(internal_inspection_type or "")
     sp_clean = (supplypro_task_name or "").strip().lower()
     sp_base = _strip_po_brackets(supplypro_task_name or "").lower()
+    sp_canon = _canonical_task_key(supplypro_task_name or "")
 
     if not int_clean or not sp_clean:
         return None
@@ -1241,21 +1787,23 @@ def match_sql_task_mapping(
 
             map_int = (rule.get("internalInspectionType") or "").strip().lower()
             map_sp = (rule.get("supplyProTaskName") or "").strip().lower()
+            map_int_canon = _canonical_task_key(rule.get("internalInspectionType") or "")
+            map_sp_canon = _canonical_task_key(rule.get("supplyProTaskName") or "")
             if not map_int or not map_sp:
                 continue
 
             # Support direct or bidirectional equivalence match (Internal <-> SupplyPro)
-            forward_match = (sp_clean == map_sp or sp_base == map_sp) and (
-                int_clean == map_int or int_base == map_int
+            forward_match = (sp_clean == map_sp or sp_base == map_sp or sp_canon == map_sp_canon) and (
+                int_clean == map_int or int_base == map_int or int_canon == map_int_canon
             )
-            reverse_match = (sp_clean == map_int or sp_base == map_int) and (
-                int_clean == map_sp or int_base == map_sp
+            reverse_match = (sp_clean == map_int or sp_base == map_int or sp_canon == map_int_canon) and (
+                int_clean == map_sp or int_base == map_sp or int_canon == map_sp_canon
             )
             if forward_match or reverse_match:
                 return rule
 
             # Composite Rule 1.3 format: e.g., "Final - Davidson Homes-2" or "Final - Davidson Homes-1"
-            if (sp_clean == map_sp or sp_base == map_sp) and builder_name:
+            if (sp_clean == map_sp or sp_base == map_sp or sp_canon == map_sp_canon) and builder_name:
                 b_lower = builder_name.strip().lower()
                 suffix_num = "2" if is_reinspect else "1"
                 composite_candidate = f"{int_base} - {b_lower}-{suffix_num}"
@@ -1263,6 +1811,7 @@ def match_sql_task_mapping(
                     map_int.startswith(f"{int_base}")
                     and b_lower in map_int
                     and (not is_reinspect or not map_int.endswith("-1"))
+                    and (is_reinspect or not is_reinspection_task_name(supplypro_task_name))
                 ):
                     return rule
 
@@ -2357,20 +2906,56 @@ Your job is to perform a 4-factor semantic reconciliation between an internal Bu
 STRICT 4-FACTOR MATCHING RULES:
 1. Builder (`builderMatch`):
    - Allow corporate vs. division/regional naming variances (e.g., "Kendall Homes" vs. "Kendall Homes - Texas Division", or "Ashton Woods" vs. "Ashton Woods - Dallas" is a MATCH = true).
+   - Approved Builder Aliases:
+     * "COA Everywhere, Inc." = "Colen Built - Colen Built Division" (or "Colen Built") -> `builderMatch = true`.
 2. Address (`addressMatch`):
    - Allow standard street/directional abbreviation differences (e.g., "St" vs. "Street", "Ct" vs. "Court", "Way" vs. "Wy", "Ln" vs. "Lane") and the presence or absence of City, State, Zip Code, or Lot/Block prefixes, provided the core street number and street name match.
 3. Inspection Type (`inspectionTypeMatch`):
-   - Perform semantic matching using residential construction terminology and the explicit approved equivalences below.
+   - Perform semantic matching using residential construction terminology and the explicit approved equivalences below (ignoring trailing whitespace, case differences, bracketed PO/ID suffixes like `[00081-12488-1050][PO]`, and `Inv <number>.` prefixes).
    - IMPORTANT APPROVED EQUIVALENCES (treat as `inspectionTypeMatch = true` when builder, address, and fee match):
      * "Frame", "Frame Inspection", "FRAME INSPECTION [00081-12488-1050][PO]", "Pre-Drywall", and "Pre-Drywall Frame"
-     * "Energy Code Pre-Insulation" = "Duct Test Initial"
+     * "Blower Door-Duct Leakage" = "Blower Test" OR "EPO: Blower Door Testing"
+     * "Building Envelope" = "EPO: Housewrap Inspection - 3rd Party" OR "EPO:Envelope Re-Inspection"
+     * "Building Envelope - Toll Brothers" = "EPO: House wrap reinspection" OR "Inspection: House Wrap 3rd Party"
+     * "Energy Code Final 2021" = "Final Energy Test"
+     * "Energy Code Pre-Insulation" = "Duct Test Initial" OR "Energy Blocking Inspection"
+     * "Energy Code Rough 2015" = "EPO: Inspection - Insulation Energy" OR "Inspection - Insulation Energy"
+     * "Energy Code Rough 2021" = "Energy Pre Drywall"
+     * "Energy Plan Review" = "Code Compliance Plan Review"
+     * "Energy Star Final 2015" = "EPO: Inspection: Energy Star 3.2 Final"
+     * "Energy Star Final 2018" = "EPO: Energy Final Re Inspection" OR "Energy Star Certification"
+     * "Energy Star Final 2021" = "Energy Final"
+     * "Energy Star Final 2024" = "EPO: energy final reinspection"
+     * "Energy Star Pre-Insulation 2015" = "EPO: Pre-Drywall & Pre-Insulation Inspection"
+     * "Energy Star Thermal Enclosure Rough 2015" = "EPO: Inspection: Insulation Re-Inspection" OR "Energy rough Reinspection"
      * "Thermal Enclosure Rough" = "Pre-Drywall"
+     * "Final" = "EPO: Inspection: Final QA Burgess", "EPO: final Qa reInspection", "FINAL INSPECTION", "Final QA Inspection", "Inspection: Final QA Burgess", OR "Reinspection: Final Burgess"
      * Davidson Homes (`Davidson`):
+       - "Final - Davidson Homes" = "Q.I. Inspect" OR "Q.I. Reinspect"
        - "Final - Davidson Homes-1" = "Q.I. Inspect"
        - "Final - Davidson Homes-2" or "Final-Davidson Homes" = "Q.I. Reinspect" OR "2M inspection"
+     * "Final Code" = "CITY FINAL INSPECTION", "EPO: CITY FINAL INSPECTION", OR "Final Building Inspection"
+     * "Final Compliance" = "EPO: Final Reinspection", "Final Inspection", "Final Re-Inspection", OR "Final Reinspection"
+     * "Final McKinley Homes" = "QUALITY INSPECTION"
+     * "Final Perry - Texas" = "*QUALITY INSPECTIONS - FINAL INSPECTION"
+     * "Foundation Pre-Pour MFC" = "Engineering Foundation Insp"
      * HERS Mappings (e.g., `LGI`):
        - "HERS Thermal Rough" = "Insulation Inspection"
        - "HERS Final" = "Inspection Air Seal"
+       - "HERS Final 2018" = "Final Energy Inspection" OR "Inspection: Final Energy 3rd Party"
+       - "HERS Final 2024" = "EPO: HERS Re-Inspect"
+       - "HERS Thermal Bypass Rough 2021" = "Thermal Bypass", "Thermal Bypass Check", OR "Thermal rough reinspection" (strip any `Inv <number>.` prefix)
+     * "Interior Final TH - MI" = "3rd Party Final"
+     * "No-Burn Joist Testing" = "BSMT Fire Rating Inspection"
+     * "Pre-Drywall" = "EPO: Frame Reinspect", "EPO: Frame Reinspection - Mechanicals", "Frame Reinspection - Mechanicals", "Inspection: Frame Re Inspect Burgess", OR "predrywall reinspection"
+     * "Pre-Drywall Compliance" = "EPO: Frame & MEP Inspection", "Frame & MEP Inspection", OR "Frame Re-Inspection"
+     * "Pre-Drywall SD" = "EPO: Third Party Inspection-Framing/Rough"
+     * "Pre-Drywall WI MHI" = "Inspection: Pre Insulation / Duct Leakage Burgess"
+     * "Roof Drone Final- Taylor Morrison" = "Inspection Roof Final"
+     * "Roof Final" = "Roof Re-final"
+     * "Roof Final Shea Homes" = "Roof Complete Inspection"
+     * "Thermal Imaging" = "Infrared Inspection"
+     * "Windstorm Exterior Sheathing – ENG" (or "Windstorm Exterior Sheathing â€“ ENG") = "Windstorm inspection"
      * Sewer Camera (`Sewer Camera`, `Sewer Camera Final`, `Sewer Cam Rough`):
        - Matches any SupplyPro sewer, plumbing, or drain camera/video/scope inspection task, including "Final Plumbing Camera Inspection", "Plumbing Camera Inspection", "Sewer Scope", "Inspection: Sewer Scope", "Sewer Camera Scope", "Third Party Sewer Scope", and "Camera Inspection".
 4. Fee (`feeMatch`):
@@ -2640,6 +3225,13 @@ Evaluate `builderMatch`, `addressMatch`, `inspectionTypeMatch`, `feeMatch`, `ove
         raw_json = (response.text or "{}").strip()
         verdict = SupplyProAuditResult.model_validate_json(raw_json)
 
+    # Enforce deterministic approved builder alias match (e.g., COA Everywhere, Inc. <-> Colen Built)
+    if is_approved_builder_match(expected_clean.get("builderName"), scraped_clean.get("builder")) and not verdict.builderMatch:
+        verdict.builderMatch = True
+        verdict.discrepancies = [
+            d for d in verdict.discrepancies if "builder" not in d.lower()
+        ]
+
     # Enforce deterministic Decimal cent-for-cent fee match ($0.00 variance)
     if expected_fee_dec is not None and scraped_amt_dec is not None:
         exact_cent_match = expected_fee_dec == scraped_amt_dec
@@ -2743,16 +3335,20 @@ def validate_supplypro_task(
         return False, _deterministic_verdict(False, mismatch_note)
 
     # is_reinspect is False (Reinspect = 0)
-    # 1. Reject reinspection terminology and -1 / (1) / First-Time tags deterministically ($0.00 AI cost)
-    if is_reinspection_task_name(sp_task) or has_forbidden_first_time_tag(sp_task):
+    # 1. Reject forbidden -1 / (1) / First-Time tags deterministically ($0.00 AI cost)
+    if has_forbidden_first_time_tag(sp_task):
         return False, _deterministic_verdict(False, mismatch_note)
 
-    # 2(a). Exact case-insensitive match ($0.00 AI cost)
-    if int_type and sp_task and int_type.lower() == sp_task.lower():
+    # 2(a). Exact case-insensitive / canonical match ($0.00 AI cost)
+    if int_type and sp_task and (
+        int_type.lower() == sp_task.lower() or _canonical_task_key(int_type) == _canonical_task_key(sp_task)
+    ) and not is_reinspection_task_name(sp_task):
         note = f"Exact case-insensitive inspection type match ('{int_type}' == '{sp_task}')."
         return True, _deterministic_verdict(True, note)
 
     # 2(b). Active rules in ai.SupplyProTaskMappings ($0.00 AI cost)
+    # Checked before generic reinspection rejection so explicitly mapped task equivalences
+    # (e.g. 'Pre-Drywall' -> 'EPO: Frame Reinspect', 'Final' -> 'Reinspection: Final Burgess') pass.
     mapped = match_sql_task_mapping(
         internal_inspection_type=int_type,
         supplypro_task_name=sp_task,
@@ -2766,6 +3362,10 @@ def validate_supplypro_task(
             f"('{mapped.get('internalInspectionType')}' -> '{mapped.get('supplyProTaskName')}')."
         )
         return True, _deterministic_verdict(True, note)
+
+    # 2(c). Reject unmapped reinspection terminology when Reinspect = 0 ($0.00 AI cost)
+    if is_reinspection_task_name(sp_task):
+        return False, _deterministic_verdict(False, mismatch_note)
 
     # 2(c). Guarded Gemini fallback
     exp_dict = dict(expected_record or {})
