@@ -1,0 +1,53 @@
+True_InspectorID,Sheet_ColumnA_ID,NetSuite_Name,Portal_Name,Division,NS_Commute_Miles,DB_Commute_Miles,Commute_Delta,DB_RouteStartLat,DB_RouteStartLong,Has_Home_Coords,Status,Discrepancy_Notes
+952,952,"Arndt, Mark D",Derrick Arndt,Austin,17,0,-17,30.6859559999999,-97.720779,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=17 vs DB=0)
+816,816,"Beattie, Gabriel D",Gabriel Beattie,Atlanta,4,4,0,0.0,0.0,No,OUT OF SYNC,"Missing Home Lat/Long (0, 0) in tblInspector"
+301,793,"Faulkner, Kimberlin",Kim Faulkner,Houston,16,0,-16,30.0445735,-95.609432,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=16 vs DB=0)
+1087,931,"Olson, Jonathan M",Jonathan Olson,Phoenix,11,5,-6,0.0,0.0,No,OUT OF SYNC,"Missing Home Lat/Long (0, 0) in tblInspector; Commute Miles Mismatch (NS=11 vs DB=5)"
+1043,1010,"Halterman, Vincent L",Larry Halterman,Huntsville,12,0,-12,0.0,0.0,No,OUT OF SYNC,"Missing Home Lat/Long (0, 0) in tblInspector; Commute Miles Mismatch (NS=12 vs DB=0)"
+931,301,"Delery, Elijah  T",Elijah Delery,San Antonio,5,9,4,29.3752483,-98.4749964999999,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=5 vs DB=9)
+655,1021,"O'Ferrall, Gerald L",Jerry O'Ferrall,Austin,52,0,-52,29.8839471,-97.6782858999999,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=52 vs DB=0)
+350,896,"Garcia, Rafael R",Ralph Garcia,Houston,47,0,-47,0.0,0.0,No,OUT OF SYNC,"Missing Home Lat/Long (0, 0) in tblInspector; Commute Miles Mismatch (NS=47 vs DB=0)"
+1088,1065,"Hayes, Darrell L",Darrell Hayes,Central Florida,11,10,-1,0.0,0.0,No,OUT OF SYNC,"Missing Home Lat/Long (0, 0) in tblInspector; Commute Miles Mismatch (NS=11 vs DB=10)"
+1089,770,"Geurin, Brandon S",Brandon Geurin,SW Florida,5,14,9,0.0,0.0,No,OUT OF SYNC,"Missing Home Lat/Long (0, 0) in tblInspector; Commute Miles Mismatch (NS=5 vs DB=14)"
+885,641,"Holder, James M",Marc Holder,Austin,40,0,-40,29.9830494,-97.8724742,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=40 vs DB=0)
+804,908,"Garcia III, Manuel",Manny Garcia,Houston,25,0,-25,29.9178986,-95.6690036999999,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=25 vs DB=0)
+908,999,"Kass, Benjamin H",Benjamin Kass,Houston,33,33,0,0.0,0.0,No,OUT OF SYNC,"Missing Home Lat/Long (0, 0) in tblInspector"
+1054,622,"Cruz, Christopher A",Christopher Cruz,Phoenix,11,5,-6,33.438474,-112.55714,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=11 vs DB=5)
+1065,769,"Garcia, Rafael A",Andre Garcia,Houston,47,2,-45,29.620075,-95.6325435,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=47 vs DB=2)
+817,735,"Fouse, Linda",Linda Fouse,Corporate,25,8,-17,0.0,0.0,No,OUT OF SYNC,"Missing Home Lat/Long (0, 0) in tblInspector; Commute Miles Mismatch (NS=25 vs DB=8)"
+943,888,"Coe, Cameron W",Cameron Coe,West Central Florida,3,12,9,27.8621344,-82.4995519,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=3 vs DB=12)
+888,967,"Thomas, Hayden L",X-Hayden Thomas,Dallas,11,20,9,32.9973422,-96.8456733,Yes,OUT OF SYNC,Commute Miles Mismatch (NS=11 vs DB=20)
+735,719,"Taylor, Lance H",Lance Taylor,Dallas,43,43,0,33.0387926,-96.1083436,Yes,In Sync,OK
+544,766,"Jenkins, Stevie R",Stevie Jenkins,Dallas,26,26,0,32.8475129,-96.6297347,Yes,In Sync,OK
+825,504,"Metzger, Robert H",Robert Metzger,San Antonio,7,7,0,29.5584810999999,-98.5349928,Yes,In Sync,OK
+1010,943,"Enloe, Nikolas W",Nikolas Enloe,Phoenix,5,5,0,33.1806908,-111.5849006,Yes,In Sync,OK
+788,1054,"Oliver, Michael",Michael Oliver,San Antonio,26,26,0,29.421426,-98.7778313,Yes,In Sync,OK
+793,864,"Calma, Daniel",Daniel Calma,Phoenix,24,24,0,33.6809047,-112.2788949,Yes,In Sync,OK
+999,858,"Piltz, Dean E",Dean Piltz,Phoenix,20,20,0,33.6105183,-112.2496199,Yes,In Sync,OK
+637,828,"Silva, Jacob D",Jacob Silva,Austin,51,51,0,29.8159929,-97.9430244999999,Yes,In Sync,OK
+1009,817,"Wade, Ja'Khedric  V",Ja'Khedric Wade,Engineering,38,38,0,32.6752711,-96.8055143999999,Yes,In Sync,OK
+687,804,"Miller, Blake M",Blake Miller,Austin,14,14,0,30.560718,-97.5443789999999,Yes,In Sync,OK
+576,350,"Owen, John S",John Owen,Colorado,17,17,0,38.940115,-104.679021,Yes,In Sync,OK
+828,1089,"Earthman, Jeffrey L",Jeffrey Earthman,San Antonio,31,31,0,29.3589829,-98.1382163999999,Yes,In Sync,OK
+858,760,"Dow, Scott E",Scott Dow,San Antonio,48,48,0,29.1547722,-98.4984753,Yes,In Sync,OK
+896,1043,"Garcia, Michael",Michael Garcia,Houston,49,49,0,29.6583703,-95.7136862,Yes,In Sync,OK
+864,1088,"Cruz, Mark  A",Mark Cruz,Austin,11,11,0,30.5887376,-97.6569313999999,Yes,In Sync,OK
+1023,884,"Price, Korey D",Korey Price,Phoenix,8,8,0,33.4290759999999,-112.3491228,Yes,In Sync,OK
+622,885,"Quaid, Michael J",Michael Quaid,Phoenix,3,3,0,33.4852703,-112.3610627,Yes,In Sync,OK
+780,544,"Talley, Paul H",Paul Talley,Dallas,11,11,0,33.168187,-96.6654186,Yes,In Sync,OK
+766,1024,"Borden, Cary B",Cary Borden,Dallas,38,38,0,32.7038409,-96.2747612,Yes,In Sync,OK
+519,724,"Patrick, Preston C",Preston Patrick,Colorado,20,20,0,40.1199626,-104.9411541,Yes,In Sync,OK
+719,825,"Allen, Michael P",Michael Allen,Dallas,23,23,0,33.3441699,-96.5667059,Yes,In Sync,OK
+936,687,"Smith, Anthony J",Anthony Smith,San Antonio,31,31,0,29.8418658999999,-98.2614675999999,Yes,In Sync,OK
+967,699,"Vormelker, Samuel A",Samuel Vormelker,San Antonio,5,5,0,29.666532,-98.519853,Yes,In Sync,OK
+724,655,"Lopez, Humberto  D",Humberto Lopez,San Antonio,13,13,0,29.535117,-98.332871,Yes,In Sync,OK
+770,788,"Green, Malcolm R",Malcolm Green,Austin,52,52,0,31.1215468,-97.7096093999999,Yes,In Sync,OK
+802,1087,"Ortiz, Stephen C",Stephen Ortiz,Austin,49,49,0,31.0924517,-97.8068043,Yes,In Sync,OK
+884,802,"Hernandez, Luis M",Luis Hernandez,San Antonio,6,6,0,29.4632379,-98.6437907999999,Yes,In Sync,OK
+699,576,"Miller, Jacob A",Jacob Miller,Austin,6,6,0,30.542526,-97.650975,Yes,In Sync,OK
+760,519,"Good, Gary  A",Gary Good,Phoenix,16,16,0,33.5996759,-112.2816826,Yes,In Sync,OK
+1024,1023,"Landers, Joshua T",Josh Landers,Dallas,26,26,0,32.9029,-96.5639,Yes,In Sync,OK
+504,497,"Bundy, Jay M",Jay Bundy,Colorado,21,21,0,40.4943765,-105.076748,Yes,In Sync,OK
+641,637,"Hannig, Andrew  J",Andrew Hannig,Colorado,16,16,0,40.4440880999999,-105.0778802,Yes,In Sync,OK
+769,936,"Smith, Tara J",Tara Smith,Corporate,22,22,0,30.1165718,-95.3820334999999,Yes,In Sync,OK
+497,780,"Sawyer, Brian J",Brian Sawyer,Houston,14,14,0,30.0068416,-95.5490351,Yes,In Sync,OK
